@@ -55,7 +55,8 @@ unique (`probe_stream_info`).
 | Vidéo | Audio | Décision | Coût |
 |-------|-------|----------|------|
 | H.264 | AAC / MP3 / Opus / Vorbis / FLAC | `native` (HLS direct) | nul |
-| H.264 | AC-3, E-AC-3, DTS, MP2, AC-4 | `remux` : copie vidéo + AAC | faible |
+| H.264 1080p | AC-3, E-AC-3, DTS, MP2, AC-4 | `native` (HLS direct, **branche de test**) | nul |
+| H.264 < 1080p | AC-3, E-AC-3, DTS, MP2, AC-4 | `remux` : copie vidéo + AAC | faible |
 | HEVC ≤ 1080p | quelconque | `transcode` H.264/AAC, max 720p | moyen |
 | HEVC > 1080p (4K) | quelconque | `transcode` H.264/AAC, max 720p + avertissement | élevé |
 | MPEG-2, MPEG-4, VC-1, autre | quelconque | `transcode` H.264/AAC, max 720p | faible à moyen |
@@ -107,7 +108,7 @@ Au lancement d'une chaîne, le terminal affiche :
 La console WebView reçoit en plus :
 
 ```
-[codec] <titre>: h264/eac3 1920x1080 25/1 -> remux (H.264 video is fine but eac3 audio needs AAC conversion)
+[codec] <titre>: h264/eac3 1920x1080 25/1 -> native (H.264/eac3 1080p treated as direct (audio remux disabled for testing))
 ```
 
 ## 7. Vérifications manuelles
@@ -134,3 +135,14 @@ ffmpeg -v error -user_agent "Mozilla/5.0 ... Chrome/120" -i "<url>" -t 10 \
   transcodage ; préférer la variante HD de la chaîne.
 - Le tonemapping HDR a été validé sur une source PQ synthétique, mais aucun
   canal réellement HDR n'a été observé chez ce fournisseur.
+
+## 9. Branche de test : H.264 1080p audio remux = direct
+
+Sur cette branche uniquement, toute chaîne H.264 en 1920×1080 dont l'audio
+nécessitait normalement un remux (AC-3, E-AC-3, DTS, MP2, AC-4) est routée vers
+le chemin `native` (hls.js/MSE), comme une chaîne H.264 1080p + AAC. Les autres
+résolutions et les autres codecs vidéo conservent les règles habituelles.
+
+Cette modification est un test A/B : des essais précédents avaient montré que
+WebKitGTK/GStreamer rejetait `ec-3` dans le chemin MSE pour un segment local,
+mais elle permet de vérifier le comportement réel dans l'application.

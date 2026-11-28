@@ -735,8 +735,11 @@
   // --- Codec policy -------------------------------------------------------
   // WebKitGTK's MSE/GStreamer stack decodes H.264 reliably. HEVC is mapped but
   // is unreliable on 1080p50 (flicker) and MPEG-2/MPEG-4 Part 2/VC-1 are not
-  // exposed to MSE at all. AAC/MP3/Opus/Vorbis/FLAC audio is safe; AC-3,
-  // E-AC-3, DTS, MP2 and AC-4 must be converted to AAC.
+  // exposed to MSE at all. AAC/MP3/Opus/Vorbis/FLAC audio is normally safe;
+  // AC-3, E-AC-3, DTS, MP2 and AC-4 normally have to be converted to AAC.
+  // TEST OVERRIDE: H.264 1080p streams with remux-only audio are deliberately
+  // sent down the same direct/native path as H.264 1080p + safe audio so the
+  // native path can be A/B tested. Other resolutions are unchanged.
   const SAFE_VIDEO_CODECS = new Set(['h264', 'avc1']);
   const SAFE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
   const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
@@ -757,8 +760,15 @@
     const audioSafe = !info.has_audio || SAFE_AUDIO_CODECS.has(audio);
 
     if (SAFE_VIDEO_CODECS.has(video)) {
-      if (audioSafe) {
-        return { ...base, mode: 'native', reason: `H.264/${audio || 'no audio'} supported natively` };
+      const direct1080pOverride = info.height === 1080 && !audioSafe;
+      if (audioSafe || direct1080pOverride) {
+        return {
+          ...base,
+          mode: 'native',
+          reason: direct1080pOverride
+            ? `H.264/${audio || 'no audio'} 1080p treated as direct (audio remux disabled for testing)`
+            : `H.264/${audio || 'no audio'} supported natively`,
+        };
       }
       return {
         ...base,
