@@ -737,6 +737,8 @@
   // is unreliable on 1080p50 (flicker) and MPEG-2/MPEG-4 Part 2/VC-1 are not
   // exposed to MSE at all. AAC/MP3/Opus/Vorbis/FLAC audio is safe; AC-3,
   // E-AC-3, DTS, MP2 and AC-4 must be converted to AAC.
+  // Do not send H.264 1080p + remux-only audio down the native path: MSE was
+  // tested with a real E-AC-3 FHD segment and failed with fragParsingError.
   const SAFE_VIDEO_CODECS = new Set(['h264', 'avc1']);
   const SAFE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
   const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);

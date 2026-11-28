@@ -134,3 +134,14 @@ ffmpeg -v error -user_agent "Mozilla/5.0 ... Chrome/120" -i "<url>" -t 10 \
   transcodage ; préférer la variante HD de la chaîne.
 - Le tonemapping HDR a été validé sur une source PQ synthétique, mais aucun
   canal réellement HDR n'a été observé chez ce fournisseur.
+
+## 9. Test rejeté : H.264 1080p audio remux en direct
+
+Une branche de test avait forcé les chaînes H.264 1920×1080 avec audio
+AC-3/E-AC-3/DTS/MP2/AC-4 vers le chemin `native` (hls.js/MSE). Ce test a
+introduit une régression : plusieurs chaînes FHD ne démarrent plus, car WebKit
+rejette ces codecs audio dans MSE (`fragParsingError`, aucune image).
+
+La règle officielle reste donc inchangée : **H.264 + audio remux = `remux`**,
+quelle que soit la résolution. Le chemin natif n'est autorisé que pour les
+codecs audio sûrs (AAC/MP3/Opus/Vorbis/FLAC).
