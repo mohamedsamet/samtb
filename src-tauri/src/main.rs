@@ -644,6 +644,223 @@ async fn start_transcode_server(
     Ok(format!("http://127.0.0.1:{}/stream", port))
 }
 
+// --- Raw MPEG-TS passthrough --------------------------------------------
+// hls.js has to download a complete 2-5 MB .ts segment before feeding MSE.
+// WebKitGTK's GStreamer backend can instead play a raw MPEG-TS byte stream
+// incrementally (including E-AC-3 audio), so we simply forward the provider's
+// HLS segments verbatim to the video element. No ffprobe, no ffmpeg, no AAC
+// re-encode: playback starts as soon as the first TS packets arrive.
+
+/// Sequence number from a segment URL like `.../32493_493.ts`.
+fn segment_sequence(url: &str) -> Option<u64> {
+    let name = url.rsplit('/').next().unwrap_or(url);
+    let stem = name.split('?').next().unwrap_or(name);
+    let digits = stem.strip_suffix(".ts")?;
+    let start = digits.rfind('_')? + 1;
+    digits.get(start..)?.parse::<u64>().ok()
+}
+
+/// Only use the passthrough path when the playlist actually contains .ts
+/// segments (some providers use fMP4 init segments instead).
+fn has_ts_segments(playlist: &str) -> bool {
+    playlist
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| line.split('?').next().unwrap_or(line).to_lowercase().ends_with(".ts"))
+}
+
+#[command]
+async fn get_ts_proxy_url(url: String, app: tauri::AppHandle) -> Result<String> {
+    // Validate first: an unavailable provider stream (or an fMP4 playlist)
+    // should not start a local server and should let the frontend fall back.
+    let client = reqwest::Client::builder()
+        .user_agent(BROWSER_UA)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Cannot read stream playlist: {} ({})", e, display_url(&url)))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Stream unavailable from provider (HTTP {})",
+            resp.status().as_u16()
+        ));
+    }
+    let playlist = resp
+        .text()
+        .await
+        .map_err(|e| format!("Cannot read stream playlist: {}", e))?;
+    if !has_ts_segments(&playlist) {
+        return Err("Stream is not MPEG-TS; use hls.js or the ffmpeg proxy".to_string());
+    }
+    start_ts_proxy_server(&url, app).await
+}
+
+async fn start_ts_proxy_server(url: &str, app: tauri::AppHandle) -> Result<String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind local port: {}", e))?;
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let state: tauri::State<'_, Arc<Mutex<Option<TranscodeServer>>>> = app.state();
+    let mut guard = state.lock().unwrap();
+    if let Some(server) = guard.take() {
+        server.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = server.handle {
+            let _ = handle.join();
+        }
+    }
+
+    let url = url.to_string();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop.clone();
+    let handle = std::thread::spawn(move || {
+        use std::io::ErrorKind;
+        use std::time::Duration;
+
+        let listener = match std::net::TcpListener::bind(format!("127.0.0.1:{}", port)) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[ts-proxy] bind error: {}", e);
+                return;
+            }
+        };
+        let _ = listener.set_nonblocking(true);
+        eprintln!("[ts-proxy] mode=raw-passthrough url={}", display_url(&url));
+
+        while !stop_clone.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let url = url.clone();
+                    std::thread::spawn(move || {
+                        let runtime = match tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(rt) => rt,
+                            Err(e) => {
+                                eprintln!("[ts-proxy] runtime error: {}", e);
+                                return;
+                            }
+                        };
+                        runtime.block_on(serve_ts_client(&mut stream, &url));
+                    });
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    eprintln!("[ts-proxy] accept error: {}", e);
+                    break;
+                }
+            }
+        }
+    });
+
+    *guard = Some(TranscodeServer {
+        handle: Some(handle),
+        stop,
+    });
+
+    Ok(format!("http://127.0.0.1:{}/stream.ts", port))
+}
+
+async fn serve_ts_client(stream: &mut std::net::TcpStream, hls_url: &str) {
+    use std::io::{Read, Write};
+
+    let mut buf = [0u8; 4096];
+    let _ = stream.read(&mut buf);
+
+    let headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if stream.write_all(headers.as_bytes()).is_err() {
+        return;
+    }
+
+    let client = match reqwest::Client::builder()
+        .user_agent(BROWSER_UA)
+        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[ts-proxy] client error: {}", e);
+            return;
+        }
+    };
+
+    let mut last_seq: Option<u64> = None;
+    loop {
+        let resp = match client.get(hls_url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[ts-proxy] playlist error: {}", e);
+                return;
+            }
+        };
+        let base = resp.url().clone();
+        let text = match resp.text().await {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("[ts-proxy] playlist read error: {}", e);
+                return;
+            }
+        };
+        if !has_ts_segments(&text) {
+            eprintln!("[ts-proxy] playlist has no .ts segments; aborting passthrough");
+            return;
+        }
+
+        let mut segments: Vec<url::Url> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| base.join(line).ok())
+            .collect();
+
+        if last_seq.is_none() {
+            // Join close to the live edge instead of replaying a full minute
+            // of buffered segments on every channel open.
+            let keep = segments.len().saturating_sub(3).max(1);
+            segments = segments.split_off(segments.len() - keep);
+        }
+        segments.retain(|u| last_seq.map(|s| segment_sequence(u.as_str()).unwrap_or(0) > s).unwrap_or(true));
+
+        for seg in segments {
+            let seq = segment_sequence(seg.as_str());
+            let mut resp = match client.get(seg.clone()).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("[ts-proxy] segment error ({}): {}", display_url(seg.as_str()), e);
+                    return;
+                }
+            };
+            loop {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        if stream.write_all(&chunk).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        eprintln!("[ts-proxy] segment read error: {}", e);
+                        return;
+                    }
+                }
+            }
+            if let Some(n) = seq {
+                last_seq = Some(n);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
 fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: TranscodeOptions) {
     use std::io::{Read, Write};
 
@@ -835,6 +1052,7 @@ pub fn run() {
             get_vod_url,
             get_series_url,
             get_transcode_url,
+            get_ts_proxy_url,
             play_stream_mpv,
             mpv_command
         ])
@@ -848,7 +1066,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_base_url, parse_seek_time};
+    use super::{has_ts_segments, normalize_base_url, parse_seek_time, segment_sequence};
 
     #[test]
     fn adds_missing_scheme() {
@@ -888,5 +1106,20 @@ mod tests {
         assert_eq!(parse_seek_time("GET /stream HTTP/1.1"), 0.0);
         assert_eq!(parse_seek_time("GET /stream?x=1&t=60.5 HTTP/1.1"), 60.5);
         assert_eq!(parse_seek_time("GET /stream?t=-5 HTTP/1.1"), 0.0);
+    }
+
+    #[test]
+    fn parses_ts_segment_sequence() {
+        assert_eq!(segment_sequence("http://cdn/hls/token/32493_493.ts"), Some(493));
+        assert_eq!(segment_sequence("/hls/token/32493_493.ts?x=1"), Some(493));
+        assert_eq!(segment_sequence("/live/stream.m3u8"), None);
+    }
+
+    #[test]
+    fn detects_ts_playlists() {
+        let ts = "#EXTM3U\n#EXTINF:9.6,\n/hls/a/1_493.ts\n";
+        let fmp4 = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nseg1.m4s\n";
+        assert!(has_ts_segments(ts));
+        assert!(!has_ts_segments(fmp4));
     }
 }

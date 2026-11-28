@@ -54,8 +54,9 @@ unique (`probe_stream_info`).
 
 | Vidéo | Audio | Décision | Coût |
 |-------|-------|----------|------|
-| H.264 | AAC / MP3 / Opus / Vorbis / FLAC | `native` (HLS direct) | nul |
-| H.264 | AC-3, E-AC-3, DTS, MP2, AC-4 | `remux` : copie vidéo + AAC | faible |
+| H.264 | AAC / AC-3 / E-AC-3 | `passthrough` : segments TS relayés tels quels (voir §10) | nul |
+| H.264 | MP3 / Opus / Vorbis / FLAC | `native` (HLS direct) | nul |
+| H.264 | DTS, MP2, AC-4 | `remux` : copie vidéo + AAC | faible |
 | HEVC ≤ 1080p | quelconque | `transcode` H.264/AAC, max 720p | moyen |
 | HEVC > 1080p (4K) | quelconque | `transcode` H.264/AAC, max 720p + avertissement | élevé |
 | MPEG-2, MPEG-4, VC-1, autre | quelconque | `transcode` H.264/AAC, max 720p | faible à moyen |
@@ -169,3 +170,26 @@ segment complet (2 à 5 Mo) avant de nourrir le MSE. Pour éviter de payer la
 probe à chaque ouverture, le résultat est désormais mis en cache en mémoire
 pendant la session (TTL 10 min) dans `src/App.svelte`. Un message
 `Checking stream codec…` est affiché pendant la première sonde.
+
+## 10. Lecture MPEG-TS brute (chemin rapide)
+
+Un autre lecteur (type mpv/VLC/GStreamer) ouvre le même canal beaucoup plus
+vite : il lit le flux TS **octet par octet**, sans attendre la fin d'un segment
+HLS. Deux vérifications ont confirmé la piste :
+
+- `gst-launch`/`playbin` sur l'URL HLS fournit les premiers buffers vidéo et
+  audio (E-AC-3 inclus) en **~6,2 s** contre ~16-17 s pour le chemin
+  `probe + proxy ffmpeg`.
+- Un petit serveur local qui se contente de relayer les segments `.ts` du
+  playlist HLS (sans ffmpeg) donne une première image WebKit en **~6,3 s**,
+  avec `video.src = http://127.0.0.1:.../stream.ts` (Content-Type
+  `video/mp2t`). WebKit refuse en revanche `video.src` pointant directement
+  sur le `.m3u8` (`NotSupportedError`) : le relais TS est donc nécessaire.
+
+L'application utilise maintenant ce chemin pour les chaînes H.264 dont l'audio
+est AAC/AC-3/E-AC-3 : le backend (`get_ts_proxy_url`) lit la playlist et
+transfère les segments `.ts` tels quels au `<video>`, en rejoignant le direct
+(3 derniers segments) et en suivant les mises à jour de la playlist. MP2, DTS
+et AC-4 restent sur le remux AAC ffmpeg, et HEVC/MPEG-2 restent en transcodage,
+afin d'éviter toute régression. Si le relais TS échoue, l'ancien chemin
+(hls.js ou proxy ffmpeg) reprend automatiquement.

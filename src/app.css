@@ -685,6 +685,11 @@ body {
   white-space: nowrap;
 }
 
+.player-codec-badge.badge-ts {
+  border-color: #2aa198;
+  color: #5fd6cd;
+}
+
 .player-codec-badge.badge-remux {
   border-color: #b58900;
   color: #e5c07b;

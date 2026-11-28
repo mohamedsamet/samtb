@@ -101,7 +101,8 @@
     audio_sample_rate: number;
   }
 
-  type PlaybackMode = 'native' | 'remux' | 'transcode';
+  type PlaybackMode = 'native' | 'passthrough' | 'remux' | 'transcode';
+  type ProxyKind = 'ts' | 'ffmpeg';
 
   interface PlaybackDecision {
     mode: PlaybackMode;
@@ -180,6 +181,7 @@
   let playbackReason = '';
   let playbackWarning = '';
   let isTranscodedLive = false;
+  let proxyKind: ProxyKind = 'ffmpeg';
   let transcodeRestartCount = 0;
   let playbackWatchdog: ReturnType<typeof setTimeout> | null = null;
   let playerCursorHidden = false;
@@ -709,13 +711,15 @@
         transcodeRestartCount += 1;
         playerStatus = 'Restarting optimized stream…';
         try {
-          const transcodeUrl = await invoke<string>('get_transcode_url', {
-            url: originalUrl,
-            transcodeVideo: decision.mode === 'transcode',
-            maxHeight: decision.maxHeight,
-            hdrTonemap: decision.hdrTonemap,
-            reason: decision.reason,
-          });
+          const transcodeUrl = proxyKind === 'ts'
+            ? await invoke<string>('get_ts_proxy_url', { url: originalUrl })
+            : await invoke<string>('get_transcode_url', {
+                url: originalUrl,
+                transcodeVideo: decision.mode === 'transcode',
+                maxHeight: decision.maxHeight,
+                hdrTonemap: decision.hdrTonemap,
+                reason: decision.reason,
+              });
           video.src = transcodeUrl;
           video.play().catch(() => {});
           watchTranscodedPlayback(originalUrl, video, decision);
@@ -739,6 +743,10 @@
   // E-AC-3, DTS, MP2 and AC-4 must be converted to AAC.
   const SAFE_VIDEO_CODECS = new Set(['h264', 'avc1']);
   const SAFE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+  // GStreamer's MPEG-TS demuxer/decoder handles these natively. MP2, DTS and
+  // AC-4 stay on the ffmpeg AAC remux path because WebKit's TS decoder is not
+  // reliable for them.
+  const TS_PASSTHROUGH_AUDIO_CODECS = new Set(['aac', 'ac3', 'eac3']);
   const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
 
   // ffprobe has to read a whole HLS segment before it can report codecs. On a
@@ -794,6 +802,16 @@
     };
   }
 
+  // WebKitGTK's GStreamer backend can play raw MPEG-TS incrementally, while
+  // hls.js has to download a whole (slow) segment before feeding MSE. Use the
+  // passthrough proxy for H.264 with audio GStreamer understands natively.
+  function canUseTsPassthrough(info: StreamInfo | null): boolean {
+    if (!info?.has_video) return false;
+    if (!SAFE_VIDEO_CODECS.has((info.video_codec || '').toLowerCase())) return false;
+    const audio = (info.audio_codec || '').toLowerCase();
+    return !info.has_audio || TS_PASSTHROUGH_AUDIO_CODECS.has(audio);
+  }
+
   async function probeStreamInfo(url: string): Promise<StreamInfo | null> {
     const cached = probeCache.get(url);
     if (cached && Date.now() - cached.at < PROBE_CACHE_TTL_MS) {
@@ -818,11 +836,26 @@
     if (decision.warning) console.warn(`[codec] ${playerTitle}: ${decision.warning}`);
   }
 
+  async function startPassthroughPlayback(url: string, decision: PlaybackDecision) {
+    playerError = '';
+    playerStatus = 'Opening stream…';
+    playbackWarning = decision.warning;
+    isTranscodedLive = true;
+    proxyKind = 'ts';
+    const tsUrl = await invoke<string>('get_ts_proxy_url', { url });
+    const video = videoEl;
+    if (!video) return;
+    video.src = tsUrl;
+    video.play().catch(() => {});
+    watchTranscodedPlayback(url, video, decision);
+  }
+
   async function startTranscodedPlayback(url: string, decision: PlaybackDecision) {
     playerError = '';
     playerStatus = decision.mode === 'transcode' ? 'Converting stream to H.264…' : 'Optimising audio…';
     playbackWarning = decision.warning;
     isTranscodedLive = true;
+    proxyKind = 'ffmpeg';
     const transcodeUrl = await invoke<string>('get_transcode_url', {
       url,
       transcodeVideo: decision.mode === 'transcode',
@@ -870,6 +903,7 @@
     transcodeFallbackTried = false;
     transcodeRestartCount = 0;
     isTranscodedLive = false;
+    proxyKind = 'ffmpeg';
     playerCodecInfo = null;
     playbackMode = 'native';
     playbackReason = '';
@@ -907,9 +941,10 @@
     }
 
     // Probe the stream once, then pick the cheapest playback strategy:
-    //   native   -> H.264 + browser-safe audio, let hls.js/MSE play it
-    //   remux    -> H.264 video, convert AC-3/E-AC-3/DTS/MP2 audio to AAC
-    //   transcode-> MPEG-2/HEVC/MPEG-4/VC-1 video, convert to H.264/AAC
+    //   passthrough-> H.264 + GStreamer-safe audio, forward raw .ts segments
+    //   native     -> H.264 + browser-safe audio, let hls.js/MSE play it
+    //   remux      -> H.264 video, convert MP2/DTS/AC-4 audio to AAC
+    //   transcode  -> MPEG-2/HEVC/MPEG-4/VC-1 video, convert to H.264/AAC
     // Probing is best-effort: if it fails we still try native playback and
     // rely on the error/`fragParsingError` fallback below.
     if (isHls) {
@@ -924,6 +959,22 @@
       playbackReason = decision.reason;
       playbackWarning = decision.warning;
       logDecision(info, decision);
+
+      // Fast path: WebKitGTK/GStreamer decodes raw MPEG-TS as bytes arrive,
+      // whereas hls.js waits for a complete (multi-MB, slow) segment. Try it
+      // for every H.264 channel with audio GStreamer handles natively.
+      if (canUseTsPassthrough(info)) {
+        playbackMode = 'passthrough';
+        playbackReason = `raw MPEG-TS passthrough (${info?.video_codec}/${info?.audio_codec}); no full-segment MSE buffering`;
+        try {
+          await startPassthroughPlayback(url, decision);
+          return;
+        } catch (e) {
+          playerStatus = '';
+          isTranscodedLive = false;
+          console.warn('[codec] raw TS passthrough failed, falling back to previous path', e);
+        }
+      }
 
       if (decision.mode !== 'native') {
         try {
@@ -1691,12 +1742,13 @@
               class="player-codec-badge"
               class:badge-remux={playbackMode === 'remux'}
               class:badge-transcode={playbackMode === 'transcode'}
+              class:badge-ts={playbackMode === 'passthrough'}
               title={playbackReason}
             >
               {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
               {#if playerCodecInfo.height > 0}{playerCodecInfo.height}p{/if}
               <span class="player-codec-mode">
-                {playbackMode === 'native' ? 'direct' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
+                {playbackMode === 'native' ? 'direct' : playbackMode === 'passthrough' ? 'direct TS' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
               </span>
             </span>
           {/if}
