@@ -741,6 +741,13 @@
   const SAFE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
   const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
 
+  // ffprobe has to read a whole HLS segment before it can report codecs. On a
+  // slow CDN that costs 5-6 s on every channel open. Cache the decision for
+  // the session so switching back to a channel starts immediately; the codec
+  // of a given provider URL does not change during a session.
+  const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+  const probeCache = new Map<string, { info: StreamInfo | null; at: number }>();
+
   function describeResolution(info: StreamInfo): string {
     return info.width > 0 && info.height > 0 ? `${info.width}x${info.height}` : 'unknown resolution';
   }
@@ -788,12 +795,19 @@
   }
 
   async function probeStreamInfo(url: string): Promise<StreamInfo | null> {
+    const cached = probeCache.get(url);
+    if (cached && Date.now() - cached.at < PROBE_CACHE_TTL_MS) {
+      console.info('[codec] using cached probe result (avoids a slow HLS segment read)');
+      return cached.info;
+    }
+    let info: StreamInfo | null = null;
     try {
-      return await invoke<StreamInfo>('probe_stream_info', { url });
+      info = await invoke<StreamInfo>('probe_stream_info', { url });
     } catch (e) {
       console.warn('[codec] probe failed, will try native playback first', e);
-      return null;
     }
+    probeCache.set(url, { info, at: Date.now() });
+    return info;
   }
 
   function logDecision(info: StreamInfo | null, decision: PlaybackDecision) {
@@ -899,7 +913,11 @@
     // Probing is best-effort: if it fails we still try native playback and
     // rely on the error/`fragParsingError` fallback below.
     if (isHls) {
+      // The probe reads a full HLS segment; give immediate feedback so the
+      // player is not a black screen while the CDN responds.
+      playerStatus = 'Checking stream codec…';
       const info = await probeStreamInfo(url);
+      playerStatus = '';
       playerCodecInfo = info;
       const decision = decidePlayback(info);
       playbackMode = decision.mode;

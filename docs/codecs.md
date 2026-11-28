@@ -134,3 +134,38 @@ ffmpeg -v error -user_agent "Mozilla/5.0 ... Chrome/120" -i "<url>" -t 10 \
   transcodage ; préférer la variante HD de la chaîne.
 - Le tonemapping HDR a été validé sur une source PQ synthétique, mais aucun
   canal réellement HDR n'a été observé chez ce fournisseur.
+
+## 9. Cas testé : `|FR| CANAL+ LIVE 2 FHD` (stream 32493)
+
+Sonde du 28/11/2026 : H.264 High, 1920×1080, 50 fps, `bt709`, audio **E-AC-3**
+stéréo 48 kHz. Le nom `FHD` est ici cohérent avec le flux, contrairement aux
+canaux `4K`/`DOLBY` mentionnés plus haut.
+
+Test de lecture native (hls.js + WebKitGTK 4.1 / GStreamer) avec un segment
+HLS téléchargé localement, donc sans influence du CDN :
+
+- `MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028, ec-3"')`
+  renvoie `true`, mais **WebKit est trop permissif** : en lecture réelle,
+  chaque segment provoque `fragParsingError` et aucune image n'est affichée.
+- Le même segment remuxé en MP4 avec l'audio E-AC-3 conservée (`-c:a copy`)
+  est lu par le `<video src>` en ~420 ms, audio et vidéo inclus. Le décodeur
+  GStreamer `avdec_eac3` fonctionne donc ; c'est bien le chemin **MSE/hls.js**
+  qui rejette l'audio `ec-3`, pas le codec lui-même.
+- Conclusion : le chemin `native` ne peut pas lire ce canal. La politique
+  `H.264 + E-AC-3 -> remux` est correcte et doit rester inchangée ; l'autoriser
+  en natif serait une régression (écran noir + `fragParsingError`).
+
+Sur le flux distant, le temps de démarrage mesuré est dominé par le réseau,
+pas par la conversion :
+
+| Étape | Durée mesurée |
+|-------|---------------|
+| `ffprobe` (probe initiale) | ~5,6 s |
+| Premier octet du proxy de remux | ~10,8 s après son lancement |
+| Téléchargement d'un segment `.ts` | 2,2 Mo en ~52 s (~43 Ko/s) |
+
+Le flux est donc lent à ouvrir même sans transcodage vidéo : hls.js attend un
+segment complet (2 à 5 Mo) avant de nourrir le MSE. Pour éviter de payer la
+probe à chaque ouverture, le résultat est désormais mis en cache en mémoire
+pendant la session (TTL 10 min) dans `src/App.svelte`. Un message
+`Checking stream codec…` est affiché pendant la première sonde.
