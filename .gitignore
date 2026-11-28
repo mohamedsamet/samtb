@@ -1,0 +1,11 @@
+# Dépendances / build frontend
+node_modules/
+dist/
+
+# Build Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
+
+# Divers
+.DS_Store
+*.log

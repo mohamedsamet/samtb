@@ -1,0 +1,1748 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import Hls from 'hls.js';
+  import { invoke } from '@tauri-apps/api/core';
+  
+  // Types
+  interface ServerConfig {
+    url: string;
+    username: string;
+    password: string;
+  }
+  
+  interface Favorite {
+    stream_id: number;
+    name: string;
+    stream_icon?: string;
+  }
+  
+  interface Category {
+    category_id: string;
+    category_name: string;
+    parent_id?: string;
+  }
+  
+  interface Stream {
+    num: number;
+    name: string;
+    stream_type: string;
+    stream_id: number;
+    stream_icon?: string;
+    epg_channel_id?: string;
+    added: string;
+    category_id: string;
+    custom_sid?: string;
+    tv_archive?: number;
+    direct_source?: string;
+    tv_archive_duration?: number;
+  }
+  
+  interface VodStream {
+    num: number;
+    name: string;
+    stream_type: string;
+    stream_id: number;
+    stream_icon?: string;
+    rating?: string;
+    rating_5based?: number;
+    added: string;
+    category_id: string;
+    container_extension: string;
+    custom_sid?: string;
+    direct_source?: string;
+  }
+  
+  interface SeriesStream {
+    num: number;
+    name: string;
+    series_id: number;
+    cover?: string;
+    plot?: string;
+    cast?: string;
+    director?: string;
+    genre?: string;
+    release_date?: string;
+    last_modified: string;
+    category_id: string;
+  }
+  
+  interface Episode {
+    id: number;
+    title: string;
+    season: number;
+    episode_num: number;
+    released: string;
+    duration: string;
+    container_extension: string;
+    custom_sid?: string;
+    stream_id: number;
+  }
+  
+  interface SeriesInfo {
+    info: SeriesStream;
+    episodes: Record<string, Episode[]>;
+  }
+
+  // Result of the backend ffprobe pass. Field names match the Rust struct.
+  interface StreamInfo {
+    has_video: boolean;
+    has_audio: boolean;
+    video_codec: string;
+    video_profile: string;
+    width: number;
+    height: number;
+    pix_fmt: string;
+    fps: string;
+    color_transfer: string;
+    color_primaries: string;
+    audio_codec: string;
+    audio_profile: string;
+    audio_channels: number;
+    audio_sample_rate: number;
+  }
+
+  type PlaybackMode = 'native' | 'remux' | 'transcode';
+
+  interface PlaybackDecision {
+    mode: PlaybackMode;
+    reason: string;
+    maxHeight: number;
+    hdrTonemap: boolean;
+    warning: string;
+  }
+  
+  // State
+  let serverConfig: ServerConfig | null = null;
+  let showConfigModal = false;
+  let configForm = { url: '', username: '', password: '' };
+  let configError = '';
+  
+  type ChannelListView = 'recent';
+  let activeView: 'live' | 'vod' | 'series' | 'categories' | 'favorites' | ChannelListView | 'search' = 'categories';
+  let activeCategory: 'live' | 'vod' | 'series' = 'live';
+  
+  // Favorites are stored by stream_id and persisted on the Rust side
+  let favorites: Favorite[] = [];
+  let favoriteIds = new Set<number>();
+  
+  // Only the recent-channels list is kept as a named channel list.
+  const channelListNames: ChannelListView[] = ['recent'];
+  let channelLists: Record<ChannelListView, Favorite[]> = {
+    recent: []
+  };
+  const channelListLabels: Record<ChannelListView, string> = {
+    recent: 'Recent'
+  };
+  const channelListNavLabels: Record<ChannelListView, string> = {
+    recent: 'Recent'
+  };
+  function isChannelListView(view: typeof activeView): view is ChannelListView {
+    return view in channelListLabels;
+  }
+  
+  let liveCategories: Category[] = [];
+  let vodCategories: Category[] = [];
+  let seriesCategories: Category[] = [];
+  
+  let liveStreams: Stream[] = [];
+  let vodStreams: VodStream[] = [];
+  let seriesStreams: SeriesStream[] = [];
+  let allLiveStreams: Stream[] = []; // All live channels for global search
+  let allVodStreams: VodStream[] = []; // All movies for global movie search
+  let allSeriesStreams: SeriesStream[] = []; // All series for global series search
+  let searchLoading = false;
+  let searchLoadError = '';
+  let vodSearchLoading = false;
+  let vodSearchLoadError = '';
+  let seriesSearchLoading = false;
+  let seriesSearchLoadError = '';
+  let vodSearchActive = false;
+  let seriesSearchActive = false;
+  
+  let selectedSeries: SeriesStream | null = null;
+  let seriesEpisodes: Record<string, Episode[]> = {};
+  
+  let searchQuery = '';
+  let loading = false;
+  let error = '';
+  
+  // Player
+  let showPlayer = false;
+  let playerUrl = '';
+  let playerTitle = '';
+  let playerError = '';
+  let videoEl: HTMLVideoElement | null = null;
+  let hlsInstance: Hls | null = null;
+  let transcodeFallbackTried = false;
+  let playerStatus = '';
+  let playerCodecInfo: StreamInfo | null = null;
+  let playbackMode: PlaybackMode = 'native';
+  let playbackReason = '';
+  let playbackWarning = '';
+  let isTranscodedLive = false;
+  let transcodeRestartCount = 0;
+  let playbackWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let playerCursorHidden = false;
+  let cursorHideTimer: ReturnType<typeof setTimeout> | null = null;
+  
+  // VOD custom controls (native controls have no seek bar for the
+  // on-the-fly fragmented MP4 produced by the transcode proxy).
+  let isVod = false;
+  let mediaDuration = 0;
+  let seekOffset = 0;
+  let displayTime = 0;
+  let transcodeBaseUrl = '';
+  let isPlaying = false;
+  
+  // Load saved config and favorites on mount
+  onMount(async () => {
+    try {
+      const savedFavorites = await invoke<Favorite[]>('load_favorites');
+      favorites = savedFavorites ?? [];
+      favoriteIds = new Set(favorites.map(f => f.stream_id));
+    } catch (e) {
+      console.error('Failed to load favorites:', e);
+    }
+    await Promise.all(channelListNames.map(async (name) => {
+      try {
+        const saved = await invoke<Favorite[]>('load_channel_list', { name });
+        channelLists[name] = name === 'recent' ? (saved ?? []).slice(0, 20) : (saved ?? []);
+      } catch (e) {
+        console.error(`Failed to load ${name} list:`, e);
+      }
+    }));
+    channelLists = { ...channelLists };
+    try {
+      const config = await invoke<ServerConfig | null>('load_server_config');
+      if (config) {
+        serverConfig = config;
+        await loadAllCategories();
+        // Load all live channels in background for global search
+        loadAllLiveStreams();
+      } else {
+        openConfigModal();
+      }
+    } catch (e) {
+      console.error('Failed to load config:', e);
+      openConfigModal();
+    }
+  });
+  
+  async function loadAllCategories() {
+    if (!serverConfig) return;
+    loading = true;
+    error = '';
+    try {
+      // Fetch sequentially: some IPTV CDN proxies answer parallel bursts with
+      // HTTP 461 (rate limited).
+      liveCategories = await invoke<Category[]>('get_categories', { config: serverConfig });
+      vodCategories = await invoke<Category[]>('get_vod_categories', { config: serverConfig });
+      seriesCategories = await invoke<Category[]>('get_series_categories', { config: serverConfig });
+    } catch (e) {
+      error = 'Failed to load categories: ' + String(e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  function openConfigModal() {
+    configForm = serverConfig
+      ? { url: serverConfig.url, username: serverConfig.username, password: serverConfig.password }
+      : { url: '', username: '', password: '' };
+    configError = '';
+    showConfigModal = true;
+  }
+  
+  function normalizeUrl(raw: string): string {
+    let url = raw.trim();
+    if (!url) return url;
+    if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+    return url.replace(/\/+$/, '');
+  }
+
+  // Building the live URL locally avoids an IPC round-trip on every card click.
+  function buildLiveUrl(streamId: number): string {
+    if (!serverConfig) return '';
+    return `${normalizeUrl(serverConfig.url)}/live/${serverConfig.username.trim()}/${serverConfig.password}/${streamId}.m3u8`;
+  }
+  
+  async function saveConfig() {
+    try {
+      // Check if running inside Tauri
+      if (!(window as any).__TAURI_INTERNALS__) {
+        throw new Error('App must be run in the Tauri desktop window, not a browser');
+      }
+      configError = '';
+      const url = normalizeUrl(configForm.url);
+      if (!url) throw new Error('Server URL is required');
+      if (!configForm.username.trim()) throw new Error('Username is required');
+      if (!configForm.password) throw new Error('Password is required');
+      
+      const config: ServerConfig = {
+        url,
+        username: configForm.username.trim(),
+        password: configForm.password
+      };
+      await invoke('save_server_config', { config });
+      serverConfig = config;
+      showConfigModal = false;
+      await loadAllCategories();
+      loadAllLiveStreams();
+    } catch (e) {
+      configError = 'Failed to save config: ' + String(e);
+    }
+  }
+  
+  async function loadLiveStreams(categoryId: string) {
+    if (!serverConfig) return;
+    loading = true;
+    error = '';
+    try {
+      liveStreams = await invoke<Stream[]>('get_streams', { config: serverConfig, categoryId });
+      activeView = 'live';
+    } catch (e) {
+      error = 'Failed to load streams: ' + String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  
+  async function loadVodStreams(categoryId: string) {
+    if (!serverConfig) return;
+    loading = true;
+    error = '';
+    try {
+      vodStreams = await invoke<VodStream[]>('get_vod_streams', { config: serverConfig, categoryId });
+      vodSearchActive = false;
+      activeView = 'vod';
+    } catch (e) {
+      error = 'Failed to load VOD streams: ' + String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  
+  async function loadSeriesStreams(categoryId: string) {
+    if (!serverConfig) return;
+    loading = true;
+    error = '';
+    try {
+      seriesStreams = await invoke<SeriesStream[]>('get_series_streams', { config: serverConfig, categoryId });
+      seriesSearchActive = false;
+      selectedSeries = null;
+      activeView = 'series';
+    } catch (e) {
+      error = 'Failed to load series: ' + String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  
+  async function loadSeriesInfo(series: SeriesStream) {
+    if (!serverConfig) return;
+    loading = true;
+    error = '';
+    try {
+      const info = await invoke<SeriesInfo>('get_series_info', { config: serverConfig, seriesId: series.series_id });
+      selectedSeries = info.info;
+      seriesEpisodes = info.episodes;
+      searchQuery = '';
+      lastSearchActive = false;
+      vodSearchActive = false;
+      seriesSearchActive = false;
+      activeView = 'series';
+    } catch (e) {
+      error = 'Failed to load series info: ' + String(e);
+    } finally {
+      loading = false;
+    }
+  }
+  
+  async function toggleFavorite(stream: Stream) {
+    if (favoriteIds.has(stream.stream_id)) {
+      favorites = favorites.filter(f => f.stream_id !== stream.stream_id);
+      favoriteIds.delete(stream.stream_id);
+      // Reassign to trigger Svelte reactivity
+      favoriteIds = new Set(favoriteIds);
+    } else {
+      const fav: Favorite = {
+        stream_id: stream.stream_id,
+        name: stream.name,
+        stream_icon: stream.stream_icon
+      };
+      favorites = [...favorites, fav];
+      favoriteIds = new Set(favoriteIds).add(stream.stream_id);
+    }
+    try {
+      await invoke('save_favorites', { favorites });
+    } catch (e) {
+      error = 'Failed to save favorites: ' + String(e);
+    }
+  }
+  
+  // Reactive filtered favorites for the favorites view.
+  // searchQuery is referenced directly so Svelte re-runs this when typing.
+  let filteredFavorites: Favorite[] = [];
+  $: {
+    const query = searchQuery.trim().toLowerCase();
+    filteredFavorites = query
+      ? favorites.filter(f => f.name.toLowerCase().includes(query))
+      : favorites;
+  }
+  
+  // Named channel lists are searched locally as well - no API call needed.
+  $: activeChannelList = isChannelListView(activeView) ? channelLists[activeView] : [];
+  $: filteredChannelList = searchQuery.trim()
+    ? activeChannelList.filter(f => f.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+    : activeChannelList;
+  $: channelListLabel = isChannelListView(activeView) ? channelListLabels[activeView] : '';
+
+  // Movies and series search across every category. These are explicit
+  // reactive statements because Svelte cannot track searchQuery read inside
+  // a function called from the template.
+  let filteredVodStreams: VodStream[] = [];
+  let filteredSeriesStreams: SeriesStream[] = [];
+  let filteredSeriesEpisodes: Record<string, Episode[]> = {};
+  $: {
+    const query = searchQuery.trim().toLowerCase();
+    const vodSource = vodSearchActive ? allVodStreams : vodStreams;
+    filteredVodStreams = query
+      ? vodSource.filter(s => s.name.toLowerCase().includes(query))
+      : vodSource;
+    const seriesSource = seriesSearchActive ? allSeriesStreams : seriesStreams;
+    filteredSeriesStreams = query
+      ? seriesSource.filter(s => s.name.toLowerCase().includes(query))
+      : seriesSource;
+    if (!query) {
+      filteredSeriesEpisodes = seriesEpisodes;
+    } else {
+      const episodesBySeason: Record<string, Episode[]> = {};
+      for (const [season, episodes] of Object.entries(seriesEpisodes)) {
+        const seasonMatches = season.toLowerCase().includes(query);
+        const matches = seasonMatches
+          ? episodes
+          : episodes.filter(e =>
+              e.title.toLowerCase().includes(query) ||
+              String(e.episode_num) === query
+            );
+        if (matches.length) episodesBySeason[season] = matches;
+      }
+      filteredSeriesEpisodes = episodesBySeason;
+    }
+  }
+
+  type SearchScope = 'live' | 'vod' | 'series' | 'favorites' | 'channels';
+  function getSearchScope(
+    view: typeof activeView,
+    category: typeof activeCategory
+  ): SearchScope {
+    if (view === 'favorites') return 'favorites';
+    if (isChannelListView(view)) return 'channels';
+    if (view === 'vod' || (view === 'categories' && category === 'vod')) return 'vod';
+    if (view === 'series' || (view === 'categories' && category === 'series')) return 'series';
+    return 'live';
+  }
+
+  $: searchScope = getSearchScope(activeView, activeCategory);
+  $: searchPlaceholder = searchScope === 'vod'
+    ? 'Search all movies...'
+    : searchScope === 'series'
+      ? 'Search all series...'
+      : searchScope === 'favorites'
+        ? 'Search favorites...'
+        : searchScope === 'channels'
+          ? `Search ${channelListLabel || 'list'} channels...`
+          : 'Search live channels...';
+  
+  // Global live-channel search results.
+  $: filteredAllStreams = searchQuery.trim()
+    ? (allLiveStreams || []).filter(s => s.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+    : [];
+  
+  let lastSearchActive = false;
+  let viewBeforeSearch: typeof activeView = 'categories';
+  $: {
+    const isSearching = searchQuery.trim().length > 0;
+    const scope = getSearchScope(activeView, activeCategory);
+    if (isSearching && !lastSearchActive) {
+      // Remember where we came from so clearing search returns there.
+      if (activeView !== 'search') viewBeforeSearch = activeView;
+      if (scope === 'vod') {
+        vodSearchActive = true;
+        activeView = 'vod';
+        if (!allVodStreams.length && !vodSearchLoading) loadAllVodStreams();
+      } else if (scope === 'series') {
+        seriesSearchActive = true;
+        activeView = 'series';
+        if (!allSeriesStreams.length && !seriesSearchLoading) loadAllSeriesStreams();
+      } else if (scope !== 'favorites' && scope !== 'channels') {
+        activeView = 'search';
+      }
+    } else if (!isSearching && lastSearchActive) {
+      activeView = viewBeforeSearch;
+      vodSearchActive = false;
+      seriesSearchActive = false;
+    }
+    lastSearchActive = isSearching;
+  }
+  
+  async function loadAllLiveStreams() {
+    if (!serverConfig || searchLoading) return;
+    searchLoading = true;
+    searchLoadError = '';
+    try {
+      allLiveStreams = await invoke<Stream[]>('get_all_live_streams', { config: serverConfig });
+    } catch (e) {
+      searchLoadError = 'Failed to load channels: ' + String(e);
+      console.error('Failed to load all live streams for search:', e);
+    } finally {
+      searchLoading = false;
+    }
+  }
+
+  async function loadAllVodStreams() {
+    if (!serverConfig || vodSearchLoading) return;
+    vodSearchLoading = true;
+    vodSearchLoadError = '';
+    try {
+      allVodStreams = await invoke<VodStream[]>('get_all_vod_streams', { config: serverConfig });
+    } catch (e) {
+      vodSearchLoadError = 'Failed to load movies: ' + String(e);
+      console.error('Failed to load all movies for search:', e);
+    } finally {
+      vodSearchLoading = false;
+    }
+  }
+
+  async function loadAllSeriesStreams() {
+    if (!serverConfig || seriesSearchLoading) return;
+    seriesSearchLoading = true;
+    seriesSearchLoadError = '';
+    try {
+      allSeriesStreams = await invoke<SeriesStream[]>('get_all_series_streams', { config: serverConfig });
+    } catch (e) {
+      seriesSearchLoadError = 'Failed to load series: ' + String(e);
+      console.error('Failed to load all series for search:', e);
+    } finally {
+      seriesSearchLoading = false;
+    }
+  }
+
+  // Preload the right dataset as soon as the search field gets focus.
+  function ensureSearchDataLoaded() {
+    if (searchScope === 'vod') {
+      if (!allVodStreams.length && !vodSearchLoading) loadAllVodStreams();
+    } else if (searchScope === 'series') {
+      if (!allSeriesStreams.length && !seriesSearchLoading) loadAllSeriesStreams();
+    } else if (searchScope === 'live') {
+      if (!allLiveStreams.length && !searchLoading) loadAllLiveStreams();
+    }
+  }
+  
+  function clearSearch() {
+    searchQuery = '';
+    activeView = viewBeforeSearch;
+    vodSearchActive = false;
+    seriesSearchActive = false;
+  }
+
+  // Switching sections resets any active search so its results never leak
+  // into a different view.
+  function switchView(view: typeof activeView, category: typeof activeCategory = activeCategory) {
+    searchQuery = '';
+    lastSearchActive = false;
+    vodSearchActive = false;
+    seriesSearchActive = false;
+    activeView = view;
+    activeCategory = category;
+  }
+  
+  async function toggleFavoriteById(streamId: number) {
+    favorites = favorites.filter(f => f.stream_id !== streamId);
+    favoriteIds.delete(streamId);
+    favoriteIds = new Set(favoriteIds);
+    try {
+      await invoke('save_favorites', { favorites });
+    } catch (e) {
+      error = 'Failed to save favorites: ' + String(e);
+    }
+  }
+  
+  // Keep the 20 most recently opened live channels, newest first, in a
+  // dedicated Tauri store so they survive app restarts.
+  async function rememberRecentChannel(channel: Favorite | Stream) {
+    const entry: Favorite = {
+      stream_id: channel.stream_id,
+      name: channel.name,
+      stream_icon: channel.stream_icon ?? '',
+    };
+    channelLists.recent = [entry, ...channelLists.recent.filter(c => c.stream_id !== entry.stream_id)].slice(0, 20);
+    try {
+      await invoke('save_channel_list', { name: 'recent', channels: channelLists.recent });
+    } catch (e) {
+      console.error('Failed to save recent channels:', e);
+    }
+  }
+  
+  async function playFavorite(fav: Favorite) {
+    const url = buildLiveUrl(fav.stream_id);
+    if (!url) return;
+    openPlayer(url, fav.name);
+    await rememberRecentChannel(fav);
+  }
+  
+  async function playLiveStream(stream: Stream) {
+    const url = buildLiveUrl(stream.stream_id);
+    if (!url) return;
+    openPlayer(url, stream.name);
+    await rememberRecentChannel(stream);
+  }
+  
+  async function playVodStream(stream: VodStream) {
+    if (!serverConfig) return;
+    try {
+      const url = await invoke<string>('get_vod_url', { 
+        config: serverConfig, 
+        streamId: stream.stream_id, 
+        extension: stream.container_extension 
+      });
+      openPlayer(url, stream.name);
+    } catch (e) {
+      error = 'Failed to get VOD URL: ' + String(e);
+    }
+  }
+  
+  async function playEpisode(episode: Episode, seriesName: string) {
+    if (!serverConfig) return;
+    try {
+      const url = await invoke<string>('get_series_url', { 
+        config: serverConfig, 
+        streamId: episode.stream_id, 
+        extension: episode.container_extension 
+      });
+      openPlayer(url, `${seriesName} - S${episode.season}E${episode.episode_num} - ${episode.title}`);
+    } catch (e) {
+      error = 'Failed to get episode URL: ' + String(e);
+    }
+  }
+  
+  function clearCursorHideTimer() {
+    if (cursorHideTimer) {
+      clearTimeout(cursorHideTimer);
+      cursorHideTimer = null;
+    }
+  }
+
+  function revealPlayerCursor() {
+    clearCursorHideTimer();
+    playerCursorHidden = false;
+    if (showPlayer && isPlaying) {
+      cursorHideTimer = setTimeout(() => {
+        if (showPlayer && isPlaying) playerCursorHidden = true;
+      }, 2000);
+    }
+  }
+
+  function forceShowPlayerCursor() {
+    clearCursorHideTimer();
+    playerCursorHidden = false;
+  }
+
+  function hidePlayerCursorWhilePlaying() {
+    clearCursorHideTimer();
+    playerCursorHidden = showPlayer && isPlaying;
+  }
+
+  async function openPlayer(url: string, title: string) {
+    playerUrl = url;
+    playerTitle = title;
+    playerError = '';
+    forceShowPlayerCursor();
+    showPlayer = true;
+    await tick();
+    startPlayback(url);
+  }
+  
+  function clearPlaybackWatchdog() {
+    if (playbackWatchdog) {
+      clearTimeout(playbackWatchdog);
+      playbackWatchdog = null;
+    }
+  }
+
+  function stopPlayback() {
+    clearPlaybackWatchdog();
+    playerStatus = '';
+    isTranscodedLive = false;
+    if (hlsInstance) {
+      hlsInstance.destroy();
+      hlsInstance = null;
+    }
+    const video = videoEl;
+    if (video) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    }
+  }
+
+  function handlePlaybackReady() {
+    clearPlaybackWatchdog();
+    playerStatus = '';
+  }
+
+  function handlePlaybackWaiting() {
+    if (isTranscodedLive && !playerError && !playerStatus) {
+      playerStatus = 'Buffering optimized stream…';
+    }
+  }
+
+  function watchTranscodedPlayback(originalUrl: string, video: HTMLVideoElement, decision: PlaybackDecision) {
+    clearPlaybackWatchdog();
+    playbackWatchdog = setTimeout(async () => {
+      if (!showPlayer || !isTranscodedLive) return;
+      if (video.readyState >= 3 && !video.paused) {
+        playerStatus = '';
+        return;
+      }
+      if (transcodeRestartCount < 1) {
+        transcodeRestartCount += 1;
+        playerStatus = 'Restarting optimized stream…';
+        try {
+          const transcodeUrl = await invoke<string>('get_transcode_url', {
+            url: originalUrl,
+            transcodeVideo: decision.mode === 'transcode',
+            maxHeight: decision.maxHeight,
+            hdrTonemap: decision.hdrTonemap,
+            reason: decision.reason,
+          });
+          video.src = transcodeUrl;
+          video.play().catch(() => {});
+          watchTranscodedPlayback(originalUrl, video, decision);
+        } catch (e) {
+          clearPlaybackWatchdog();
+          playerStatus = '';
+          playerError = 'Failed to start optimized playback: ' + String(e);
+        }
+        return;
+      }
+      clearPlaybackWatchdog();
+      playerStatus = '';
+      playerError = 'This channel is slow to start. Try another variant or channel.';
+    }, 12000);
+  }
+  
+  // --- Codec policy -------------------------------------------------------
+  // WebKitGTK's MSE/GStreamer stack decodes H.264 reliably. HEVC is mapped but
+  // is unreliable on 1080p50 (flicker) and MPEG-2/MPEG-4 Part 2/VC-1 are not
+  // exposed to MSE at all. AAC/MP3/Opus/Vorbis/FLAC audio is safe; AC-3,
+  // E-AC-3, DTS, MP2 and AC-4 must be converted to AAC.
+  const SAFE_VIDEO_CODECS = new Set(['h264', 'avc1']);
+  const SAFE_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+  const HDR_TRANSFERS = new Set(['smpte2084', 'arib-std-b67']);
+
+  function describeResolution(info: StreamInfo): string {
+    return info.width > 0 && info.height > 0 ? `${info.width}x${info.height}` : 'unknown resolution';
+  }
+
+  function decidePlayback(info: StreamInfo | null): PlaybackDecision {
+    const base = { maxHeight: 720, hdrTonemap: false, warning: '' };
+    if (!info || !info.has_video) {
+      return { ...base, mode: 'native', reason: 'no video stream (audio-only or unknown)' };
+    }
+    const video = (info.video_codec || '').toLowerCase();
+    const audio = (info.audio_codec || '').toLowerCase();
+    const res = describeResolution(info);
+    const hdr = HDR_TRANSFERS.has((info.color_transfer || '').toLowerCase());
+    const audioSafe = !info.has_audio || SAFE_AUDIO_CODECS.has(audio);
+
+    if (SAFE_VIDEO_CODECS.has(video)) {
+      if (audioSafe) {
+        return { ...base, mode: 'native', reason: `H.264/${audio || 'no audio'} supported natively` };
+      }
+      return {
+        ...base,
+        mode: 'remux',
+        reason: `H.264 video is fine but ${audio} audio needs AAC conversion`,
+      };
+    }
+
+    if (video === 'hevc' || video === 'h265' || video === 'hvc1' || video === 'hev1') {
+      return {
+        ...base,
+        mode: 'transcode',
+        reason: `HEVC ${res} is not reliable in WebKitGTK; converting to H.264`,
+        hdrTonemap: hdr,
+        warning: info.height > 1080
+          ? '4K channel: transcoding is heavy, playback may buffer. Try the HD variant if needed.'
+          : '',
+      };
+    }
+
+    return {
+      ...base,
+      mode: 'transcode',
+      reason: `${video || 'unknown'} ${res} is not supported by WebKitGTK; converting to H.264`,
+      hdrTonemap: hdr,
+    };
+  }
+
+  async function probeStreamInfo(url: string): Promise<StreamInfo | null> {
+    try {
+      return await invoke<StreamInfo>('probe_stream_info', { url });
+    } catch (e) {
+      console.warn('[codec] probe failed, will try native playback first', e);
+      return null;
+    }
+  }
+
+  function logDecision(info: StreamInfo | null, decision: PlaybackDecision) {
+    const summary = info
+      ? `${info.video_codec || 'no-video'}/${info.audio_codec || 'no-audio'} ${describeResolution(info)} ${info.fps || ''}`.trim()
+      : 'probe unavailable';
+    console.info(`[codec] ${playerTitle}: ${summary} -> ${decision.mode} (${decision.reason})`);
+    if (decision.warning) console.warn(`[codec] ${playerTitle}: ${decision.warning}`);
+  }
+
+  async function startTranscodedPlayback(url: string, decision: PlaybackDecision) {
+    playerError = '';
+    playerStatus = decision.mode === 'transcode' ? 'Converting stream to H.264…' : 'Optimising audio…';
+    playbackWarning = decision.warning;
+    isTranscodedLive = true;
+    const transcodeUrl = await invoke<string>('get_transcode_url', {
+      url,
+      transcodeVideo: decision.mode === 'transcode',
+      maxHeight: decision.maxHeight,
+      hdrTonemap: decision.hdrTonemap,
+      reason: decision.reason,
+    });
+    const video = videoEl;
+    if (!video) return;
+    video.src = transcodeUrl;
+    video.play().catch(() => {});
+    watchTranscodedPlayback(url, video, decision);
+  }
+
+  async function fallbackToTranscoding(url: string) {
+    // Native playback failed: use the local ffmpeg proxy. Remux H.264 video
+    // (cheap) but transcode anything else to H.264 so video stays visible.
+    if (transcodeFallbackTried) return;
+    transcodeFallbackTried = true;
+    if (hlsInstance) {
+      hlsInstance.destroy();
+      hlsInstance = null;
+    }
+    if (!videoEl) return;
+    try {
+      const info = playerCodecInfo ?? await probeStreamInfo(url);
+      playerCodecInfo = info;
+      const decision = decidePlayback(info);
+      if (decision.mode === 'native') {
+        // The codec looked safe but the browser still refused it; force remux.
+        decision.mode = 'remux';
+        decision.reason = 'native playback failed; retrying through the local proxy';
+      }
+      playbackMode = decision.mode;
+      playbackReason = decision.reason;
+      logDecision(info, decision);
+      await startTranscodedPlayback(url, decision);
+    } catch (e) {
+      playerError = 'Failed to start transcoding: ' + String(e);
+    }
+  }
+  
+  async function startPlayback(url: string) {
+    stopPlayback();
+    transcodeFallbackTried = false;
+    transcodeRestartCount = 0;
+    isTranscodedLive = false;
+    playerCodecInfo = null;
+    playbackMode = 'native';
+    playbackReason = '';
+    playbackWarning = '';
+    isVod = false;
+    mediaDuration = 0;
+    seekOffset = 0;
+    displayTime = 0;
+    transcodeBaseUrl = '';
+    isPlaying = false;
+    const video = videoEl;
+    if (!video) return;
+    
+    const isHls = /\.m3u8(\?|$)/i.test(url);
+    const isMkv = /\.mkv(\?|$)/i.test(url);
+    
+    // For MKV streams, use local transcoding server to convert to fragmented MP4
+    if (isMkv) {
+      try {
+        playerError = '';
+        isVod = true;
+        // Duration lets us render a real seek bar; ffprobe only reads metadata.
+        const [duration, transcodeUrl] = await Promise.all([
+          invoke<number>('probe_media_duration', { url }).catch(() => 0),
+          invoke<string>('get_transcode_url', { url, transcodeVideo: false }),
+        ]);
+        mediaDuration = duration;
+        transcodeBaseUrl = transcodeUrl;
+        video.src = transcodeUrl;
+        video.play().catch(() => {});
+      } catch (e) {
+        playerError = 'Failed to start transcoding: ' + String(e);
+      }
+      return;
+    }
+
+    // Probe the stream once, then pick the cheapest playback strategy:
+    //   native   -> H.264 + browser-safe audio, let hls.js/MSE play it
+    //   remux    -> H.264 video, convert AC-3/E-AC-3/DTS/MP2 audio to AAC
+    //   transcode-> MPEG-2/HEVC/MPEG-4/VC-1 video, convert to H.264/AAC
+    // Probing is best-effort: if it fails we still try native playback and
+    // rely on the error/`fragParsingError` fallback below.
+    if (isHls) {
+      const info = await probeStreamInfo(url);
+      playerCodecInfo = info;
+      const decision = decidePlayback(info);
+      playbackMode = decision.mode;
+      playbackReason = decision.reason;
+      playbackWarning = decision.warning;
+      logDecision(info, decision);
+
+      if (decision.mode !== 'native') {
+        try {
+          await startTranscodedPlayback(url, decision);
+          return;
+        } catch (e) {
+          // If the proxy cannot start, fall through to regular HLS playback.
+          playerStatus = '';
+          isTranscodedLive = false;
+          console.warn('[codec] transcode proxy failed, falling back to native HLS', e);
+        }
+      }
+    }
+    
+    if (isHls && Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+      hlsInstance = hls;
+      hls.loadSource(url);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        video.play().catch(() => {});
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        // fragParsingError means the browser can't decode the segment codec
+        // (usually E-AC-3 audio). Switch to ffmpeg transcoding proxy instead.
+        if (data.details === 'fragParsingError') {
+          fallbackToTranscoding(url);
+          return;
+        }
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+          return;
+        }
+        // Network/manifest errors: give a friendly message with the HTTP code
+        // when available so users know the stream is unavailable from the provider.
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          const status = data.response?.status;
+          if (data.details === 'manifestLoadError') {
+            playerError = status
+              ? `This channel is unavailable from the provider (HTTP ${status}). Try another channel.`
+              : 'This channel is unavailable from the provider right now. Try again later or use another channel.';
+          } else {
+            playerError = 'Network error while loading the stream. Please retry or try another channel.';
+          }
+          return;
+        }
+        playerError = 'Playback error: ' + (data.details ?? data.type);
+      });
+    } else if (isHls && video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.src = url;
+      video.play().catch(() => {});
+    } else {
+      video.src = url;
+      video.play().catch(() => {});
+    }
+  }
+  
+  function formatTime(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.floor(seconds % 60);
+    return h > 0
+      ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+      : `${m}:${String(s).padStart(2, '0')}`;
+  }
+  
+  function handleTimeUpdate() {
+    if (!isVod || !videoEl) return;
+    displayTime = Math.min(mediaDuration || Infinity, seekOffset + videoEl.currentTime);
+  }
+  
+  function togglePlay() {
+    const video = videoEl;
+    if (!video) return;
+    if (video.paused) {
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+  }
+  
+  function seekTo(time: number) {
+    const video = videoEl;
+    if (!video || !transcodeBaseUrl || !Number.isFinite(time)) return;
+    const target = Math.max(0, Math.min(time, mediaDuration || time));
+    if (target < 0.5) {
+      seekOffset = 0;
+      video.src = transcodeBaseUrl;
+    } else {
+      seekOffset = target;
+      video.src = `${transcodeBaseUrl}?t=${target.toFixed(2)}`;
+    }
+    displayTime = target;
+    video.play().catch(() => {});
+  }
+  
+  function handleVideoError() {
+    if (playerError) return;
+    // Native playback failed: retry once through the local ffmpeg proxy.
+    if (!transcodeFallbackTried && playerUrl && /\.m3u8(\?|$)/i.test(playerUrl)) {
+      console.warn('[codec] native video error, retrying through proxy', videoEl?.error);
+      fallbackToTranscoding(playerUrl);
+      return;
+    }
+    const err = videoEl?.error;
+    playerError = err
+      ? `This stream cannot be played in the app (code ${err.code}).`
+      : 'This stream cannot be played in the app.';
+  }
+  
+  function closePlayer() {
+    stopPlayback();
+    forceShowPlayerCursor();
+    showPlayer = false;
+    playerUrl = '';
+    playerTitle = '';
+    playerError = '';
+    playerStatus = '';
+    isTranscodedLive = false;
+    playerCodecInfo = null;
+    playbackMode = 'native';
+    playbackReason = '';
+    playbackWarning = '';
+    transcodeRestartCount = 0;
+    isVod = false;
+    mediaDuration = 0;
+    seekOffset = 0;
+    displayTime = 0;
+    transcodeBaseUrl = '';
+    isPlaying = false;
+  }
+  
+  function getFilteredCategories(categories: Category[]) {
+    if (!searchQuery) return categories;
+    const query = searchQuery.toLowerCase();
+    return categories.filter(c => c.category_name.toLowerCase().includes(query));
+  }
+  
+  function getFilteredStreams(streams: (Stream | VodStream)[]) {
+    if (!searchQuery) return streams;
+    const query = searchQuery.toLowerCase();
+    return streams.filter(s => s.name.toLowerCase().includes(query));
+  }
+  
+  function getCategoryIcon(name: string) {
+    const lower = name.toLowerCase();
+    if (lower.includes('sport')) return 'sport';
+    if (lower.includes('movie') || lower.includes('film') || lower.includes('cinema')) return 'movie';
+    if (lower.includes('series') || lower.includes('tv show')) return 'tv';
+    if (lower.includes('news')) return 'news';
+    if (lower.includes('music')) return 'music';
+    if (lower.includes('kid') || lower.includes('cartoon') || lower.includes('animation')) return 'kids';
+    if (lower.includes('documentary') || lower.includes('docu')) return 'documentary';
+    if (lower.includes('adult') || lower.includes('xxx') || lower.includes('18+')) return 'adult';
+    return 'tv';
+  }
+  
+  function getCategoryIconSvg(type: string) {
+    const icons: Record<string, string> = {
+      sport: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>',
+      movie: '<path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-4l-2-4h-2z"/>',
+      tv: '<path d="M21 8V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v3c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zm-9 11H4v-3h8v3zm9-7h-8V8h8v4zm0-4H4V8h16v2z"/>',
+      news: '<path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/>',
+      music: '<path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>',
+      kids: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>',
+      documentary: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.24c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/>',
+      adult: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/>'
+    };
+    return icons[type] || icons.tv;
+  }
+</script>
+
+<div class="app-container">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <h1 class="sidebar-title">IPTV Player</h1>
+    </div>
+    
+    <nav class="sidebar-nav">
+      <div class="nav-section">
+        <div class="nav-section-title">Content</div>
+        <button 
+          class="nav-item" 
+          class:active={activeView === 'categories' && activeCategory === 'live'}
+          on:click={() => switchView('categories', 'live')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <polyline points="16 21 12 21 8 21"></polyline>
+          </svg>
+          Live TV
+        </button>
+        <button 
+          class="nav-item" 
+          class:active={(activeView === 'categories' && activeCategory === 'vod') || activeView === 'vod'}
+          on:click={() => switchView('categories', 'vod')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="23 7 16 12 23 17 23 7"></polygon>
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+          </svg>
+          Movies
+        </button>
+        <button 
+          class="nav-item" 
+          class:active={(activeView === 'categories' && activeCategory === 'series') || activeView === 'series'}
+          on:click={() => switchView('categories', 'series')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v10"></path>
+            <path d="M3 19h18"></path>
+            <path d="M9 19v-4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4"></path>
+          </svg>
+          Series
+        </button>
+        <button 
+          class="nav-item" 
+          class:active={activeView === 'favorites'}
+          on:click={() => switchView('favorites')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+          </svg>
+          Favorites
+          {#if favorites.length > 0}
+            <span class="favorite-count">{favorites.length}</span>
+          {/if}
+        </button>
+        <div class="nav-section-title" style="margin-top:20px;">Channel Lists</div>
+        {#each channelListNames as listName}
+          <button
+            class="nav-item"
+            class:active={activeView === listName}
+            on:click={() => switchView(listName)}
+          >
+            {#if listName === 'recent'}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"></circle>
+                <polyline points="12 7 12 12 15.5 14"></polyline>
+              </svg>
+            {:else}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 7l3.5 2.5-1.3 4.1H9.8L8.5 9.5 12 7z"></path>
+                <path d="M12 3v4M5.5 7.5l3 2M18.5 7.5l-3 2M8.8 18l1.5-4.4M15.2 18l-1.5-4.4M12 21v-4"></path>
+              </svg>
+            {/if}
+            {channelListNavLabels[listName]}
+            {#if channelLists[listName].length > 0}
+              <span class="favorite-count">{channelLists[listName].length}</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+    </nav>
+    
+    <div class="sidebar-footer">
+      <button class="server-config-btn" on:click={openConfigModal}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        Server Settings
+      </button>
+    </div>
+  </aside>
+  
+  <!-- Main Content -->
+  <main class="main-content">
+    <header class="content-header">
+      <h2 class="content-title">
+        {#if activeView === 'categories'}
+          {activeCategory === 'live' && 'Live TV Categories'}
+          {activeCategory === 'vod' && 'Movie Categories'}
+          {activeCategory === 'series' && 'Series Categories'}
+        {:else if activeView === 'live'}
+          Live Channels
+        {:else if activeView === 'vod'}
+          {vodSearchActive ? 'All Movies' : 'Movies'}
+        {:else if activeView === 'series'}
+          {seriesSearchActive ? 'All Series' : (selectedSeries ? selectedSeries.name : 'Series')}
+        {:else if activeView === 'favorites'}
+          Favorite Channels
+        {:else if isChannelListView(activeView)}
+          {channelListLabel} Channels
+        {:else if activeView === 'search'}
+          Search Results
+        {/if}
+      </h2>
+      <div class="content-actions">
+        <div class="search-container">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <polygon points="21 21 16.65 16.65"></polygon>
+          </svg>
+          <input 
+            type="text" 
+            class="search-input" 
+            placeholder={searchPlaceholder}
+            bind:value={searchQuery}
+            on:focus={ensureSearchDataLoaded}
+            on:input={ensureSearchDataLoaded}
+            on:keydown.escape={clearSearch}
+          />
+          {#if searchQuery}
+            <button class="clear-search-btn" on:click={clearSearch}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+              </svg>
+            </button>
+          {/if}
+        </div>
+      </div>
+    </header>
+    
+    <div class="content-body">
+      {#if loading}
+        <div class="loading-spinner">
+          <div class="spinner"></div>
+        </div>
+      {:else if error}
+        <div class="empty-state">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="15" y1="9" x2="9" y2="15"></line>
+            <line x1="9" y1="9" x2="15" y2="15"></line>
+          </svg>
+          <p>{error}</p>
+          <button class="btn btn-primary" on:click={loadAllCategories}>Retry</button>
+        </div>
+      {:else if activeView === 'search'}
+        {#if searchLoading && !allLiveStreams.length}
+          <div class="loading-spinner">
+            <div class="spinner"></div>
+          </div>
+          <p style="text-align:center;color:var(--text-secondary);font-size:0.85rem;">Loading all channels for search...</p>
+        {:else if searchLoadError && !allLiveStreams.length}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="15" y1="9" x2="9" y2="15"></line>
+              <line x1="9" y1="9" x2="15" y2="15"></line>
+            </svg>
+            <p>{searchLoadError}</p>
+            <button class="btn btn-primary" on:click={loadAllLiveStreams}>Retry</button>
+          </div>
+        {:else if filteredAllStreams.length > 0}
+          <div class="stream-grid">
+            {#each filteredAllStreams as stream}
+              <div class="stream-card" on:click={() => playLiveStream(stream)}>
+                <div class="stream-thumbnail">
+                  {#if stream.stream_icon}
+                    <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
+                  {:else}
+                    <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                        <polyline points="16 21 12 21 8 21"></polyline>
+                      </svg>
+                    </div>
+                  {/if}
+                  <button 
+                    class="favorite-btn"
+                    class:is-favorite={favoriteIds.has(stream.stream_id)}
+                    title={favoriteIds.has(stream.stream_id) ? 'Remove from favorites' : 'Add to favorites'}
+                    on:click|stopPropagation={() => toggleFavorite(stream)}
+                  >
+                    <svg viewBox="0 0 24 24" fill={favoriteIds.has(stream.stream_id) ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2">
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                    </svg>
+                  </button>
+                  <div class="play-overlay">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  </div>
+                </div>
+                <div class="stream-info">
+                  <div class="stream-name">{stream.name}</div>
+                  <div class="stream-type">Live TV</div>
+                </div>
+              </div>
+            {/each}
+          </div>
+          <p style="color:var(--text-secondary);font-size:0.85rem;margin-top:16px;">{filteredAllStreams.length} channel(s) found</p>
+        {:else if searchQuery.trim()}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <polygon points="21 21 16.65 16.65"></polygon>
+            </svg>
+            <p>No channels found for "{searchQuery}"</p>
+          </div>
+        {/if}
+      {:else if activeView === 'categories'}
+        <div class="category-grid">
+          {#each (activeCategory === 'live' ? getFilteredCategories(liveCategories) : 
+                   activeCategory === 'vod' ? getFilteredCategories(vodCategories) : 
+                   getFilteredCategories(seriesCategories)) as category}
+            <div class="category-card" 
+                 on:click={() => {
+                   if (activeCategory === 'live') loadLiveStreams(category.category_id);
+                   else if (activeCategory === 'vod') loadVodStreams(category.category_id);
+                   else loadSeriesStreams(category.category_id);
+                 }}>
+              <div class="category-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  {#snippet icon()}
+                    {@html getCategoryIconSvg(getCategoryIcon(category.category_name))}
+                  {/snippet}
+                  {@render icon()}
+                </svg>
+              </div>
+              <span class="category-name">{category.category_name}</span>
+            </div>
+          {/each}
+        </div>
+      {:else if activeView === 'live'}
+        <div class="stream-grid">
+          {#each getFilteredStreams(liveStreams) as stream}
+            <div class="stream-card" on:click={() => playLiveStream(stream)}>
+              <div class="stream-thumbnail">
+                {#if stream.stream_icon}
+                  <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
+                {:else}
+                  <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                      <polyline points="16 21 12 21 8 21"></polyline>
+                    </svg>
+                  </div>
+                {/if}
+                <button 
+                  class="favorite-btn"
+                  class:is-favorite={favoriteIds.has(stream.stream_id)}
+                  title={favoriteIds.has(stream.stream_id) ? 'Remove from favorites' : 'Add to favorites'}
+                  on:click|stopPropagation={() => toggleFavorite(stream)}
+                >
+                  <svg viewBox="0 0 24 24" fill={favoriteIds.has(stream.stream_id) ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="2">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                  </svg>
+                </button>
+                <div class="play-overlay">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </div>
+              </div>
+              <div class="stream-info">
+                <div class="stream-name">{stream.name}</div>
+                <div class="stream-type">Live TV</div>
+              </div>
+            </div>
+          {/each}
+        </div>
+        {#if liveStreams.length === 0}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+              <polyline points="16 21 12 21 8 21"></polyline>
+            </svg>
+            <p>No live channels found</p>
+          </div>
+        {/if}
+      {:else if activeView === 'vod'}
+        <div class="stream-grid">
+          {#each filteredVodStreams as stream}
+            <div class="stream-card" on:click={() => playVodStream(stream)}>
+              <div class="stream-thumbnail poster">
+                {#if stream.stream_icon}
+                  <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
+                {:else}
+                  <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <polygon points="23 7 16 12 23 17 23 7"></polygon>
+                      <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+                    </svg>
+                  </div>
+                {/if}
+                <div class="play-overlay">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </div>
+              </div>
+              <div class="stream-info">
+                <div class="stream-name">{stream.name}</div>
+                <div class="stream-type">Movie · {stream.container_extension.toUpperCase()}</div>
+              </div>
+            </div>
+          {/each}
+        </div>
+        {#if filteredVodStreams.length === 0}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="23 7 16 12 23 17 23 7"></polygon>
+              <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
+            </svg>
+            {#if vodSearchLoadError}
+              <p style="color:var(--accent);">{vodSearchLoadError}</p>
+            {:else if vodSearchLoading}
+              <p>Loading all movies...</p>
+            {:else if searchQuery.trim()}
+              <p>No movies match "{searchQuery}"</p>
+              <p style="font-size:0.85rem;color:var(--text-secondary);">Clear the search to see all movies.</p>
+            {:else}
+              <p>No movies found</p>
+            {/if}
+          </div>
+        {/if}
+      {:else if activeView === 'series'}
+        {#if selectedSeries && !seriesSearchActive}
+          <!-- Series Detail View -->
+          <div style="display:flex;gap:24px;margin-bottom:24px;">
+            {#if selectedSeries.cover}
+              <img src={selectedSeries.cover} alt={selectedSeries.name} style="width:200px;height:300px;object-fit:contain;border-radius:12px;background:var(--bg-tertiary);" />
+            {:else}
+              <div style="width:200px;height:300px;border-radius:12px;background:var(--bg-tertiary);display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M21 15V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v10"></path>
+                  <path d="M3 19h18"></path>
+                  <path d="M9 19v-4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4"></path>
+                </svg>
+              </div>
+            {/if}
+            <div style="flex:1;max-width:600px;">
+              <h2 style="font-size:1.5rem;margin-bottom:8px;">{selectedSeries.name}</h2>
+              {#if selectedSeries.genre}
+                <p style="color:var(--text-secondary);margin-bottom:8px;">{selectedSeries.genre}</p>
+              {/if}
+              {#if selectedSeries.release_date}
+                <p style="color:var(--text-secondary);margin-bottom:8px;">Released: {selectedSeries.release_date}</p>
+              {/if}
+              {#if selectedSeries.plot}
+                <p style="line-height:1.6;color:var(--text-primary);">{selectedSeries.plot}</p>
+              {/if}
+              {#if selectedSeries.cast}
+                <p style="margin-top:12px;color:var(--text-secondary);"><strong>Cast:</strong> {selectedSeries.cast}</p>
+              {/if}
+              {#if selectedSeries.director}
+                <p style="color:var(--text-secondary);"><strong>Director:</strong> {selectedSeries.director}</p>
+              {/if}
+            </div>
+          </div>
+          
+          <h3 style="margin-bottom:16px;">Episodes</h3>
+          <div class="episode-list">
+            {#each Object.entries(filteredSeriesEpisodes) as [season, episodes]}
+              <div style="margin-bottom:16px;">
+                <h4 style="color:var(--text-secondary);font-size:0.85rem;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;">Season {season}</h4>
+                {#each episodes as episode}
+                  <div class="episode-item" on:click={() => playEpisode(episode, selectedSeries.name)}>
+                    <div class="episode-number">E{episode.episode_num}</div>
+                    <div class="episode-details">
+                      <div class="episode-title">{episode.title}</div>
+                      <div class="episode-meta">{episode.duration} · {episode.released}</div>
+                    </div>
+                    <div class="episode-play">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/each}
+          </div>
+          {#if Object.keys(filteredSeriesEpisodes).length === 0}
+            <div class="empty-state">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 19h18"></path><path d="M21 5H3v14h18z"></path>
+              </svg>
+              {#if searchQuery.trim()}
+                <p>No episodes match "{searchQuery}"</p>
+                <p style="font-size:0.85rem;color:var(--text-secondary);">Clear the search to see all episodes.</p>
+              {:else}
+                <p>No episodes found</p>
+              {/if}
+            </div>
+          {/if}
+        {:else}
+          <!-- Series Grid -->
+          <div class="series-grid">
+            {#each filteredSeriesStreams as series}
+              <div class="series-card" on:click={() => loadSeriesInfo(series)}>
+                <div class="series-poster">
+                  {#if series.cover}
+                    <img src={series.cover} alt={series.name} loading="lazy" decoding="async" />
+                  {:else}
+                    <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <path d="M21 15V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v10"></path>
+                        <path d="M3 19h18"></path>
+                        <path d="M9 19v-4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4"></path>
+                      </svg>
+                    </div>
+                  {/if}
+                </div>
+                <div class="series-info">
+                  <div class="series-name">{series.name}</div>
+                  <div class="series-meta">
+                    {#if series.genre}<span>{series.genre}</span>{/if}
+                    {#if series.release_date}<span>{series.release_date.split('-')[0]}</span>{/if}
+                  </div>
+                </div>
+              </div>
+            {/each}
+          </div>
+          {#if filteredSeriesStreams.length === 0}
+            <div class="empty-state">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v10"></path>
+                <path d="M3 19h18"></path>
+                <path d="M9 19v-4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4"></path>
+              </svg>
+              {#if seriesSearchLoadError}
+                <p style="color:var(--accent);">{seriesSearchLoadError}</p>
+              {:else if seriesSearchLoading}
+                <p>Loading all series...</p>
+              {:else if searchQuery.trim()}
+                <p>No series match "{searchQuery}"</p>
+                <p style="font-size:0.85rem;color:var(--text-secondary);">Clear the search to see all series.</p>
+              {:else}
+                <p>No series found</p>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+      {:else if activeView === 'favorites'}
+        {#if filteredFavorites.length > 0}
+          <div class="stream-grid">
+            {#each filteredFavorites as fav}
+              <div class="stream-card" on:click={() => playFavorite(fav)}>
+                <div class="stream-thumbnail">
+                  {#if fav.stream_icon}
+                    <img src={fav.stream_icon} alt={fav.name} loading="lazy" decoding="async" />
+                  {:else}
+                    <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                        <polyline points="16 21 12 21 8 21"></polyline>
+                      </svg>
+                    </div>
+                  {/if}
+                  <button 
+                    class="favorite-btn is-favorite"
+                    title="Remove from favorites"
+                    on:click|stopPropagation={() => toggleFavoriteById(fav.stream_id)}
+                  >
+                    <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2">
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                    </svg>
+                  </button>
+                  <div class="play-overlay">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  </div>
+                </div>
+                <div class="stream-info">
+                  <div class="stream-name">{fav.name}</div>
+                  <div class="stream-type">Live TV · Favorite</div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+            </svg>
+            {#if searchQuery.trim()}
+              <p>No favorites match "{searchQuery}"</p>
+              <p style="font-size:0.85rem;color:var(--text-secondary);">Clear the search to see all favorites.</p>
+            {:else}
+              <p>No favorite channels yet</p>
+              <p style="font-size:0.85rem;color:var(--text-secondary);">Click the star on any live channel to add it here.</p>
+            {/if}
+          </div>
+        {/if}
+      {:else if isChannelListView(activeView)}
+        {#if filteredChannelList.length > 0}
+          <div class="stream-grid">
+            {#each filteredChannelList as ch}
+              <div class="stream-card" on:click={() => playFavorite(ch)}>
+                <div class="stream-thumbnail">
+                  {#if ch.stream_icon}
+                    <img src={ch.stream_icon} alt={ch.name} loading="lazy" decoding="async" />
+                  {:else}
+                    <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--text-secondary);">
+                      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <path d="M12 2a10 10 0 0 0 0 20"></path>
+                        <path d="M2 12h20"></path>
+                      </svg>
+                    </div>
+                  {/if}
+                  <div class="play-overlay">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  </div>
+                </div>
+                <div class="stream-info">
+                  <div class="stream-name">{ch.name}</div>
+                  <div class="stream-type">Live TV · {channelListLabel}</div>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M12 2a10 10 0 0 0 0 20"></path>
+              <path d="M2 12h20"></path>
+            </svg>
+            {#if searchQuery.trim()}
+              <p>No {channelListLabel} channels match "{searchQuery}"</p>
+              <p style="font-size:0.85rem;color:var(--text-secondary);">Clear the search to see all {channelListLabel} channels.</p>
+            {:else}
+              <p>No {channelListLabel} channels yet</p>
+            {/if}
+          </div>
+        {/if}
+      {/if}
+    </div>
+  </main>
+</div>
+
+<!-- Config Modal -->
+{#if showConfigModal}
+  <div class="modal-overlay" on:click={() => showConfigModal = false}>
+    <div class="modal" on:click|stopPropagation>
+      <h3 class="modal-title">Server Configuration</h3>
+      <div class="form-group">
+        <label class="form-label">Server URL</label>
+        <input type="text" class="form-input" placeholder="http://zertytv.ink" bind:value={configForm.url} />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Username</label>
+        <input type="text" class="form-input" placeholder="yrAWHNJy" bind:value={configForm.username} />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Password</label>
+        <input type="password" class="form-input" placeholder="q4e3ZPk" bind:value={configForm.password} />
+      </div>
+      {#if configError}
+        <p style="color: var(--accent); font-size: 0.85rem; margin-bottom: 12px;">{configError}</p>
+      {/if}
+      <div class="modal-actions">
+        <button class="btn btn-secondary" on:click={() => showConfigModal = false}>Cancel</button>
+        <button class="btn btn-primary" on:click={saveConfig}>Save & Connect</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Player Modal -->
+{#if showPlayer}
+  <div
+    class="player-modal-overlay"
+    class:cursor-hidden={playerCursorHidden}
+    on:mousemove={revealPlayerCursor}
+    on:click={closePlayer}
+  >
+    <div class="player-modal" on:click|stopPropagation>
+      <div class="player-header">
+        <div class="player-heading">
+          <h3 class="player-title">{playerTitle}</h3>
+          {#if playerCodecInfo}
+            <span
+              class="player-codec-badge"
+              class:badge-remux={playbackMode === 'remux'}
+              class:badge-transcode={playbackMode === 'transcode'}
+              title={playbackReason}
+            >
+              {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
+              {#if playerCodecInfo.height > 0}{playerCodecInfo.height}p{/if}
+              <span class="player-codec-mode">
+                {playbackMode === 'native' ? 'direct' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
+              </span>
+            </span>
+          {/if}
+        </div>
+        <button class="player-close" on:click={closePlayer}>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      {#if playbackWarning}
+        <div class="player-note">{playbackWarning}</div>
+      {/if}
+      <div class="player-container">
+        <video
+          bind:this={videoEl}
+          controls={!isVod}
+          autoplay
+          playsinline
+          on:error={handleVideoError}
+          on:timeupdate={handleTimeUpdate}
+          on:canplay={handlePlaybackReady}
+          on:playing={handlePlaybackReady}
+          on:waiting={handlePlaybackWaiting}
+          on:play={() => { isPlaying = true; hidePlayerCursorWhilePlaying(); }}
+          on:pause={() => { isPlaying = false; forceShowPlayerCursor(); }}
+          on:ended={() => { isPlaying = false; forceShowPlayerCursor(); }}
+        >
+          Your browser does not support the video tag.
+        </video>
+        {#if isVod && !playerError}
+          <div class="vod-controls">
+            <button class="vod-play-btn" on:click={togglePlay} title={isPlaying ? 'Pause' : 'Play'}>
+              {#if isPlaying}
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+              {:else}
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+              {/if}
+            </button>
+            <span class="vod-time">{formatTime(displayTime)}</span>
+            <input
+              class="vod-seek"
+              type="range"
+              min="0"
+              max={mediaDuration || 1}
+              step="1"
+              value={displayTime}
+              style:--seek-progress={`${mediaDuration ? (displayTime / mediaDuration) * 100 : 0}%`}
+              on:change={(e) => seekTo(Number(e.currentTarget.value))}
+            />
+            <span class="vod-time">{formatTime(mediaDuration)}</span>
+          </div>
+        {/if}
+        {#if playerStatus && !playerError}
+          <div class="player-status">
+            <span class="spinner"></span>
+            {playerStatus}
+          </div>
+        {/if}
+        {#if playerError}
+          <div class="player-error">{playerError}</div>
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
