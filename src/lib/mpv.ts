@@ -218,11 +218,14 @@ function reduceProperty(
       return { ...state, videoCodec: asString(data) };
     case 'video-params': {
       const params = (data ?? {}) as Record<string, unknown>;
+      console.debug('[mpv] video-params received:', params);
       const height = asNumber(params.h);
+      const width = asNumber(params.w);
+      console.debug('[mpv] video-params parsed:', { width, height, raw: params });
       const resolution = height >= 3840 ? '4k' : height >= 2160 ? 'sqhd' : height >= 1441 ? 'fhd' : height >= 769 ? 'hd' : 'sd';
       return {
         ...state,
-        videoWidth: asNumber(params.w),
+        videoWidth: width,
         videoHeight: height,
         resolution,
       };

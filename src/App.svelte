@@ -2573,6 +2573,10 @@
             <span class="player-badge player-badge-resolution player-badge-{mpvRuntime.resolution}">
               {getResolutionLabel(mpvRuntime.resolution)}
             </span>
+            <!-- DEBUG: show raw values -->
+            <span class="player-badge player-badge-debug">
+              vh:{mpvRuntime.videoHeight} res:{mpvRuntime.resolution}
+            </span>
             <span class="player-bitrate" title="Current download bitrate">
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
