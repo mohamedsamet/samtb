@@ -336,6 +336,11 @@
   let playbackWatchdog: ReturnType<typeof setTimeout> | null = null;
   let playerCursorHidden = false;
   let cursorHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Channel switching state (only for live TV channels)
+  let currentChannelStream: Stream | null = null;
+  let currentChannelList: Stream[] = [];
+  let currentChannelIndex: number = -1;
   
   // VOD custom controls (native controls have no seek bar for the
   // on-the-fly fragmented MP4 produced by the transcode proxy).
@@ -846,14 +851,34 @@
   async function playFavorite(fav: Favorite) {
     const url = buildLiveUrl(fav.stream_id);
     if (!url) return;
+    
+    // Track the current channel and its list for channel switching
+    // For favorites, we use the liveStreams list as the reference
+    const stream = liveStreams.find(s => s.stream_id === fav.stream_id);
+    if (stream) {
+      currentChannelStream = stream;
+      currentChannelList = liveStreams;
+      currentChannelIndex = currentChannelList.findIndex(s => s.stream_id === fav.stream_id);
+    } else {
+      currentChannelStream = null;
+      currentChannelList = [];
+      currentChannelIndex = -1;
+    }
+    
     openPlayer(url, fav.name);
     await rememberRecentChannel(fav);
   }
   
-  async function playLiveStream(stream: Stream) {
+  async function playLiveStream(stream: Stream, streamList: Stream[] = [], preserveFullscreen: boolean = false) {
     const url = buildLiveUrl(stream.stream_id);
     if (!url) return;
-    openPlayer(url, stream.name);
+    
+    // Track the current channel and its list for channel switching
+    currentChannelStream = stream;
+    currentChannelList = streamList.length > 0 ? streamList : liveStreams;
+    currentChannelIndex = currentChannelList.findIndex(s => s.stream_id === stream.stream_id);
+    
+    openPlayer(url, stream.name, preserveFullscreen);
     await rememberRecentChannel(stream);
   }
   
@@ -865,10 +890,38 @@
         streamId: stream.stream_id, 
         extension: stream.container_extension 
       });
+      // Reset channel tracking for non-live content
+      currentChannelStream = null;
+      currentChannelList = [];
+      currentChannelIndex = -1;
       openPlayer(url, stream.name);
     } catch (e) {
       error = 'Failed to get VOD URL: ' + String(e);
     }
+  }
+
+  // Channel switching functions (only for live TV channels)
+  function canSwitchChannel(): boolean {
+    return currentChannelStream !== null && currentChannelList.length > 0 && currentChannelIndex >= 0;
+  }
+
+  function switchToChannelAtIndex(index: number) {
+    if (index >= 0 && index < currentChannelList.length) {
+      const stream = currentChannelList[index];
+      playLiveStream(stream, currentChannelList, mpvRuntime.fullscreen);
+    }
+  }
+
+  function playNextChannel() {
+    if (!canSwitchChannel()) return;
+    const nextIndex = (currentChannelIndex + 1) % currentChannelList.length;
+    switchToChannelAtIndex(nextIndex);
+  }
+
+  function playPrevChannel() {
+    if (!canSwitchChannel()) return;
+    const prevIndex = (currentChannelIndex - 1 + currentChannelList.length) % currentChannelList.length;
+    switchToChannelAtIndex(prevIndex);
   }
   
   async function playEpisode(episode: Episode, seriesName: string) {
@@ -919,19 +972,19 @@
     }
   }
 
-  async function openPlayer(url: string, title: string) {
+  async function openPlayer(url: string, title: string, preserveFullscreen: boolean = false) {
     playerUrl = url;
     playerTitle = title;
     playerError = '';
     forceShowPlayerCursor();
     showPlayer = true;
     await tick();
-    await startWithCurrentEngine(url, title);
+    await startWithCurrentEngine(url, title, preserveFullscreen);
   }
 
-  async function startWithCurrentEngine(url: string, title: string) {
+  async function startWithCurrentEngine(url: string, title: string, preserveFullscreen: boolean = false) {
     if (playerEngine === 'mpv' && mpvInfo?.available) {
-      await startMpvPlayback(url, title);
+      await startMpvPlayback(url, title, preserveFullscreen);
     } else {
       await startPlayback(url);
     }
@@ -975,6 +1028,19 @@
     if (e.key === 'Escape' && showPlayer && mpvRuntime.fullscreen) {
       void mpvToggleFullscreen();
     }
+    
+    // Channel switching with arrow keys (only when player is open and playing a live channel)
+    if (showPlayer && canSwitchChannel() && (playerEngine === 'mpv' || playerEngine === 'webkit')) {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        playNextChannel();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        playPrevChannel();
+      }
+    }
   }
 
   function handlePlayerResize() {
@@ -1002,11 +1068,16 @@
     };
   }
 
-  async function startMpvPlayback(url: string, title: string) {
+  async function startMpvPlayback(url: string, title: string, preserveFullscreen: boolean = false) {
     await stopPlayback();
     mpvError = '';
     mpvStarting = true;
-    mpvRuntime = { ...emptyMpvState(), active: true, starting: true };
+    // Initialize runtime with preserved fullscreen state
+    const initialState = emptyMpvState();
+    if (preserveFullscreen) {
+      initialState.fullscreen = true;
+    }
+    mpvRuntime = { ...initialState, active: true, starting: true };
     playerError = '';
     playerStatus = 'Starting native MPV playback…';
     playbackWarning = '';
@@ -1033,8 +1104,20 @@
       await embedHide().catch(() => {});
     }
     try {
-      const info = await mpvStart(url, title);
+      const info = await mpvStart(url, title, { fullscreen: preserveFullscreen });
       console.info('[mpv] started', info);
+      // If preserving fullscreen, also set the Tauri window to fullscreen
+      // and reposition the embedded window to fill the screen
+      if (preserveFullscreen) {
+        await embedFullscreen(true).catch(() => {});
+        mpvRuntime = { ...mpvRuntime, fullscreen: true };
+        // Wait for CSS transition and reposition the embedded window
+        await tick();
+        requestAnimationFrame(() => {
+          const rect = getEmbedRect();
+          if (rect) void embedReposition(rect).catch(() => {});
+        });
+      }
       startBitratePolling();
     } catch (e) {
       mpvStarting = false;
@@ -2443,7 +2526,31 @@
     <div class="player-modal" class:engine-mpv={playerEngine === 'mpv'} class:fullscreen={mpvRuntime.fullscreen} on:click|stopPropagation>
       <div class="player-header">
         <div class="player-heading">
+          {#if canSwitchChannel()}
+            <button 
+              class="player-nav-btn player-nav-prev" 
+              title="Previous channel (ArrowLeft/ArrowUp)"
+              on:click={playPrevChannel}
+              aria-label="Previous channel"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+          {/if}
           <h3 class="player-title">{playerTitle}</h3>
+          {#if canSwitchChannel()}
+            <button 
+              class="player-nav-btn player-nav-next" 
+              title="Next channel (ArrowRight/ArrowDown)"
+              on:click={playNextChannel}
+              aria-label="Next channel"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </button>
+          {/if}
           {#if playerEngine === 'mpv'}
             <span class="player-codec-badge badge-native" title={playbackReason}>
               {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'MPV'}
