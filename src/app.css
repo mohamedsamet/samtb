@@ -650,6 +650,36 @@ body {
   flex-direction: column;
 }
 
+/* MPV renders video in its own window: keep the controller compact so the
+   video stays visible behind it. */
+.player-modal-overlay.engine-mpv {
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 24px;
+  background-color: rgba(0, 0, 0, 0.3);
+}
+
+.player-modal.engine-mpv {
+  width: 460px;
+  height: auto;
+  max-width: 460px;
+  max-height: 78%;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+
+.player-modal.engine-mpv .mpv-screen {
+  padding: 18px 16px;
+  gap: 6px;
+}
+
+.player-modal.engine-mpv .mpv-screen-title {
+  font-size: 1.05rem;
+}
+
+.player-modal.engine-mpv .mpv-screen-hint {
+  display: none;
+}
+
 .player-header {
   display: flex;
   align-items: center;
@@ -861,6 +891,207 @@ body {
 .player-status .spinner {
   width: 18px;
   height: 18px;
+  border-width: 2px;
+}
+
+/* MPV engine (test branch) */
+.player-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.player-engine-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--bg-tertiary);
+}
+
+.player-engine-toggle button {
+  padding: 4px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.player-engine-toggle button.active {
+  background-color: var(--accent);
+  color: #fff;
+}
+
+.player-engine-toggle button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.player-codec-badge.badge-native {
+  border-color: #2fbf71;
+  color: #4ade80;
+}
+
+.mpv-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+
+.mpv-screen {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background:
+    radial-gradient(circle at 50% 30%, rgba(80, 40, 120, 0.35), rgba(0, 0, 0, 0.92) 70%);
+}
+
+.mpv-screen-badge {
+  padding: 2px 9px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.28em;
+}
+
+.mpv-screen-title {
+  max-width: 90%;
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
+.mpv-screen-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 0.95rem;
+}
+
+.mpv-screen-meta {
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mpv-screen-hint {
+  max-width: 520px;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+
+.mpv-controls {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  background: linear-gradient(180deg, rgba(20, 20, 24, 0.96), rgba(12, 12, 16, 1));
+  border-top: 1px solid var(--border);
+}
+
+.mpv-controls .vod-seek {
+  min-width: 120px;
+}
+
+.mpv-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.mpv-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.mpv-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.mpv-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mpv-volume {
+  width: 110px;
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  cursor: pointer;
+  background: var(--bg-tertiary);
+}
+
+.mpv-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.mpv-volume::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.mpv-live {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.mpv-link {
+  margin-left: 8px;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.spinner.small {
+  width: 16px;
+  height: 16px;
   border-width: 2px;
 }
 

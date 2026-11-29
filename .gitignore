@@ -9,3 +9,8 @@ src-tauri/gen/
 # Divers
 .DS_Store
 *.log
+
+# mpv local install (scripts/setup-mpv.sh)
+tools/mpv/
+tools/.apt-cache/
+tools/.apt-debs/

@@ -1,7 +1,20 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import Hls from 'hls.js';
   import { invoke } from '@tauri-apps/api/core';
+  import type { UnlistenFn } from '@tauri-apps/api/event';
+  import {
+    emptyMpvState,
+    listenMpvEvents,
+    mpvAvailable,
+    mpvCommand,
+    mpvStart,
+    mpvStop,
+    reduceMpvEvent,
+    type MpvAvailability,
+    type MpvEvent,
+    type MpvRuntimeState,
+  } from './lib/mpv';
   
   // Types
   interface ServerConfig {
@@ -193,9 +206,41 @@
   let displayTime = 0;
   let transcodeBaseUrl = '';
   let isPlaying = false;
+
+  // Playback engine (this branch): 'mpv' renders natively in mpv's own window
+  // and handles every codec; 'webkit' keeps the old hls.js/ffmpeg-proxy path
+  // for comparison.
+  type PlayerEngine = 'mpv' | 'webkit';
+  let playerEngine: PlayerEngine = 'mpv';
+  let mpvInfo: MpvAvailability | null = null;
+  let mpvRuntime: MpvRuntimeState = emptyMpvState();
+  let mpvError = '';
+  let mpvStarting = false;
+  let mpvUnlisten: UnlistenFn | null = null;
   
   // Load saved config and favorites on mount
   onMount(async () => {
+    // Detect the native mpv engine early; fall back to WebKit when missing.
+    try {
+      mpvInfo = await mpvAvailable();
+    } catch (e) {
+      console.warn('[mpv] availability check failed', e);
+      mpvInfo = { available: false, binary: '', version: '', source: '' };
+    }
+    const savedEngine = localStorage.getItem('playerEngine');
+    if (!mpvInfo.available) {
+      playerEngine = 'webkit';
+    } else if (savedEngine === 'webkit' || savedEngine === 'mpv') {
+      playerEngine = savedEngine;
+    } else {
+      playerEngine = 'mpv';
+    }
+    try {
+      mpvUnlisten = await listenMpvEvents(handleMpvEvent);
+    } catch (e) {
+      console.warn('[mpv] could not subscribe to mpv events', e);
+    }
+
     try {
       const savedFavorites = await invoke<Favorite[]>('load_favorites');
       favorites = savedFavorites ?? [];
@@ -226,6 +271,11 @@
       console.error('Failed to load config:', e);
       openConfigModal();
     }
+  });
+
+  onDestroy(() => {
+    mpvUnlisten?.();
+    void mpvStop().catch(() => {});
   });
   
   async function loadAllCategories() {
@@ -653,16 +703,6 @@
     playerCursorHidden = showPlayer && isPlaying;
   }
 
-  async function openPlayer(url: string, title: string) {
-    playerUrl = url;
-    playerTitle = title;
-    playerError = '';
-    forceShowPlayerCursor();
-    showPlayer = true;
-    await tick();
-    startPlayback(url);
-  }
-  
   function clearPlaybackWatchdog() {
     if (playbackWatchdog) {
       clearTimeout(playbackWatchdog);
@@ -670,7 +710,82 @@
     }
   }
 
-  function stopPlayback() {
+  async function openPlayer(url: string, title: string) {
+    playerUrl = url;
+    playerTitle = title;
+    playerError = '';
+    forceShowPlayerCursor();
+    showPlayer = true;
+    await tick();
+    await startWithCurrentEngine(url, title);
+  }
+
+  async function startWithCurrentEngine(url: string, title: string) {
+    if (playerEngine === 'mpv' && mpvInfo?.available) {
+      await startMpvPlayback(url, title);
+    } else {
+      await startPlayback(url);
+    }
+  }
+
+  async function switchEngine(engine: PlayerEngine) {
+    if (engine === 'mpv' && !mpvInfo?.available) return;
+    if (playerEngine === engine) return;
+    playerEngine = engine;
+    localStorage.setItem('playerEngine', engine);
+    if (showPlayer && playerUrl) {
+      await startWithCurrentEngine(playerUrl, playerTitle);
+    }
+  }
+
+  function handleMpvEvent(event: MpvEvent) {
+    mpvRuntime = reduceMpvEvent(mpvRuntime, event);
+    if (event.event === 'file-loaded') {
+      mpvStarting = false;
+      mpvError = '';
+      playerStatus = '';
+      isPlaying = true;
+    } else if (event.event === 'mpv-exited') {
+      mpvStarting = false;
+      isPlaying = false;
+    } else if (event.event === 'end-file') {
+      isPlaying = false;
+    } else if (event.event === 'property-change') {
+      if (event.name === 'pause') {
+        isPlaying = !mpvRuntime.paused && !mpvRuntime.eof;
+      }
+    }
+  }
+
+  async function startMpvPlayback(url: string, title: string) {
+    await stopPlayback();
+    mpvError = '';
+    mpvStarting = true;
+    mpvRuntime = { ...emptyMpvState(), active: true, starting: true };
+    playerError = '';
+    playerStatus = 'Starting native MPV playback…';
+    playbackWarning = '';
+    playbackMode = 'native';
+    playbackReason = 'mpv decodes this stream natively: no proxy, no transcode';
+    playerCodecInfo = null;
+    isVod = !/\/live\//i.test(url);
+    mediaDuration = 0;
+    seekOffset = 0;
+    displayTime = 0;
+    transcodeBaseUrl = '';
+    isPlaying = false;
+    try {
+      const info = await mpvStart(url, title);
+      console.info('[mpv] started', info);
+    } catch (e) {
+      mpvStarting = false;
+      mpvRuntime = emptyMpvState();
+      playerStatus = '';
+      mpvError = String(e);
+    }
+  }
+
+  async function stopPlayback() {
     clearPlaybackWatchdog();
     playerStatus = '';
     isTranscodedLive = false;
@@ -684,6 +799,13 @@
       video.removeAttribute('src');
       video.load();
     }
+    try {
+      await mpvStop();
+    } catch {
+      // mpv was not running: nothing to do.
+    }
+    mpvRuntime = emptyMpvState();
+    mpvStarting = false;
   }
 
   function handlePlaybackReady() {
@@ -852,7 +974,7 @@
   }
   
   async function startPlayback(url: string) {
-    stopPlayback();
+    await stopPlayback();
     transcodeFallbackTried = false;
     transcodeRestartCount = 0;
     isTranscodedLive = false;
@@ -1003,6 +1125,69 @@
     displayTime = target;
     video.play().catch(() => {});
   }
+
+  // --- MPV transport controls --------------------------------------------
+  async function mpvTogglePause() {
+    try {
+      if (mpvRuntime.eof) {
+        await mpvCommand(['seek', 0, 'absolute']);
+        await mpvCommand(['set_property', 'pause', false]);
+        mpvRuntime = { ...mpvRuntime, eof: false, paused: false };
+        return;
+      }
+      await mpvCommand(['cycle', 'pause']);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvSeekTo(time: number) {
+    if (!Number.isFinite(time)) return;
+    try {
+      await mpvCommand(['seek', Math.max(0, time), 'absolute']);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvSetVolume(value: number) {
+    const volume = Math.max(0, Math.min(130, value));
+    mpvRuntime = { ...mpvRuntime, volume };
+    try {
+      await mpvCommand(['set_property', 'volume', volume]);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvToggleMute() {
+    try {
+      await mpvCommand(['cycle', 'mute']);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvToggleFullscreen() {
+    try {
+      await mpvCommand(['set_property', 'fullscreen', !mpvRuntime.fullscreen]);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvToggleOntop() {
+    try {
+      await mpvCommand(['set_property', 'ontop', !mpvRuntime.ontop]);
+    } catch (e) {
+      mpvError = String(e);
+    }
+  }
+
+  async function mpvRestart() {
+    if (!playerUrl) return;
+    await startMpvPlayback(playerUrl, playerTitle);
+  }
   
   function handleVideoError() {
     if (playerError) return;
@@ -1019,7 +1204,7 @@
   }
   
   function closePlayer() {
-    stopPlayback();
+    void stopPlayback();
     forceShowPlayerCursor();
     showPlayer = false;
     playerUrl = '';
@@ -1038,6 +1223,9 @@
     displayTime = 0;
     transcodeBaseUrl = '';
     isPlaying = false;
+    mpvError = '';
+    mpvStarting = false;
+    mpvRuntime = emptyMpvState();
   }
   
   function getFilteredCategories(categories: Category[]) {
@@ -1661,14 +1849,21 @@
   <div
     class="player-modal-overlay"
     class:cursor-hidden={playerCursorHidden}
+    class:engine-mpv={playerEngine === 'mpv'}
     on:mousemove={revealPlayerCursor}
     on:click={closePlayer}
   >
-    <div class="player-modal" on:click|stopPropagation>
+    <div class="player-modal" class:engine-mpv={playerEngine === 'mpv'} on:click|stopPropagation>
       <div class="player-header">
         <div class="player-heading">
           <h3 class="player-title">{playerTitle}</h3>
-          {#if playerCodecInfo}
+          {#if playerEngine === 'mpv' && mpvRuntime.videoCodec}
+            <span class="player-codec-badge badge-native" title={playbackReason}>
+              {mpvRuntime.videoCodec.toUpperCase()}
+              {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
+              <span class="player-codec-mode">native mpv</span>
+            </span>
+          {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
               class:badge-remux={playbackMode === 'remux'}
@@ -1683,64 +1878,205 @@
             </span>
           {/if}
         </div>
-        <button class="player-close" on:click={closePlayer}>
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"></line>
-            <line x1="6" y1="6" x2="18" y2="18"></line>
-          </svg>
-        </button>
+        <div class="player-header-actions">
+          <div class="player-engine-toggle" title="Playback engine (test branch)">
+            <button
+              class:active={playerEngine === 'mpv'}
+              disabled={!mpvInfo?.available}
+              title={mpvInfo?.available ? `mpv ${mpvInfo.version}` : 'mpv is not installed'}
+              on:click={() => switchEngine('mpv')}
+            >MPV</button>
+            <button
+              class:active={playerEngine === 'webkit'}
+              title="WebKitGTK + hls.js + ffmpeg proxy"
+              on:click={() => switchEngine('webkit')}
+            >WebKit</button>
+          </div>
+          <button class="player-close" on:click={closePlayer}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
       </div>
       {#if playbackWarning}
         <div class="player-note">{playbackWarning}</div>
       {/if}
       <div class="player-container">
-        <video
-          bind:this={videoEl}
-          controls={!isVod}
-          autoplay
-          playsinline
-          on:error={handleVideoError}
-          on:timeupdate={handleTimeUpdate}
-          on:canplay={handlePlaybackReady}
-          on:playing={handlePlaybackReady}
-          on:waiting={handlePlaybackWaiting}
-          on:play={() => { isPlaying = true; hidePlayerCursorWhilePlaying(); }}
-          on:pause={() => { isPlaying = false; forceShowPlayerCursor(); }}
-          on:ended={() => { isPlaying = false; forceShowPlayerCursor(); }}
-        >
-          Your browser does not support the video tag.
-        </video>
-        {#if isVod && !playerError}
-          <div class="vod-controls">
-            <button class="vod-play-btn" on:click={togglePlay} title={isPlaying ? 'Pause' : 'Play'}>
-              {#if isPlaying}
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+        {#if playerEngine === 'mpv'}
+          <div class="mpv-stage">
+            <div class="mpv-screen">
+              <div class="mpv-screen-badge">MPV</div>
+              <div class="mpv-screen-title">{playerTitle}</div>
+              <div class="mpv-screen-status">
+                {#if mpvStarting}
+                  <span class="spinner small"></span> Starting native MPV playback…
+                {:else if mpvError}
+                  Native playback failed
+                {:else if mpvRuntime.eof}
+                  Playback finished
+                {:else if mpvRuntime.pausedForCache}
+                  <span class="spinner small"></span> Buffering…
+                {:else if mpvRuntime.paused}
+                  Paused
+                {:else if mpvRuntime.active}
+                  Playing in the MPV window
+                {:else}
+                  MPV is idle
+                {/if}
+              </div>
+              <div class="mpv-screen-meta">
+                {#if mpvRuntime.videoCodec}
+                  {mpvRuntime.videoCodec.toUpperCase()}
+                  {#if mpvRuntime.videoWidth > 0} {mpvRuntime.videoWidth}×{mpvRuntime.videoHeight}{/if}
+                {/if}
+                {#if mpvRuntime.audioCodec}
+                  · {mpvRuntime.audioCodec.toUpperCase()}
+                  {#if mpvRuntime.audioChannels > 0} {mpvRuntime.audioChannels}ch{/if}
+                {/if}
+                {#if mpvRuntime.duration > 0} · {formatTime(mpvRuntime.duration)}{/if}
+              </div>
+              <div class="mpv-screen-hint">
+                Video is rendered natively by MPV in its own window — no transcode and no proxy.
+                Use the controls below or MPV's own on-screen controls.
+              </div>
+            </div>
+            <div class="mpv-controls">
+              <button class="mpv-btn" on:click={mpvTogglePause} title={mpvRuntime.paused || mpvRuntime.eof ? 'Play' : 'Pause'}>
+                {#if mpvRuntime.paused || mpvRuntime.eof}
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+                {/if}
+              </button>
+              <button class="mpv-btn" on:click={mpvRestart} title="Restart from the beginning">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M3 12a9 9 0 1 0 3-6.7"></path>
+                  <path d="M3 4v5h5"></path>
+                </svg>
+              </button>
+              <span class="vod-time">{formatTime(mpvRuntime.timePos)}</span>
+              {#if mpvRuntime.duration > 0}
+                <input
+                  class="vod-seek"
+                  type="range"
+                  min="0"
+                  max={mpvRuntime.duration}
+                  step="1"
+                  value={mpvRuntime.timePos}
+                  style:--seek-progress={`${mpvRuntime.duration ? (mpvRuntime.timePos / mpvRuntime.duration) * 100 : 0}%`}
+                  on:change={(e) => mpvSeekTo(Number(e.currentTarget.value))}
+                />
+                <span class="vod-time">{formatTime(mpvRuntime.duration)}</span>
               {:else}
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <span class="mpv-live">LIVE</span>
               {/if}
-            </button>
-            <span class="vod-time">{formatTime(displayTime)}</span>
-            <input
-              class="vod-seek"
-              type="range"
-              min="0"
-              max={mediaDuration || 1}
-              step="1"
-              value={displayTime}
-              style:--seek-progress={`${mediaDuration ? (displayTime / mediaDuration) * 100 : 0}%`}
-              on:change={(e) => seekTo(Number(e.currentTarget.value))}
-            />
-            <span class="vod-time">{formatTime(mediaDuration)}</span>
+              <button class="mpv-btn" on:click={mpvToggleMute} title={mpvRuntime.mute ? 'Unmute' : 'Mute'}>
+                {#if mpvRuntime.mute}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="23" y1="9" x2="17" y2="15"></line>
+                    <line x1="17" y1="9" x2="23" y2="15"></line>
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                  </svg>
+                {/if}
+              </button>
+              <input
+                class="mpv-volume"
+                type="range"
+                min="0"
+                max="130"
+                step="1"
+                value={mpvRuntime.volume}
+                title={`Volume ${Math.round(mpvRuntime.volume)}%`}
+                on:input={(e) => mpvSetVolume(Number(e.currentTarget.value))}
+              />
+              <button class="mpv-btn" on:click={mpvToggleFullscreen} title={mpvRuntime.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
+                {#if mpvRuntime.fullscreen}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M8 3v3a2 2 0 0 1-2 2H3"></path>
+                    <path d="M21 8h-3a2 2 0 0 1-2-2V3"></path>
+                    <path d="M3 16h3a2 2 0 0 1 2 2v3"></path>
+                    <path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M8 3H5a2 2 0 0 0-2 2v3"></path>
+                    <path d="M21 8V5a2 2 0 0 0-2-2h-3"></path>
+                    <path d="M3 16v3a2 2 0 0 0 2 2h3"></path>
+                    <path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>
+                  </svg>
+                {/if}
+              </button>
+              <button class="mpv-btn" class:active={mpvRuntime.ontop} on:click={mpvToggleOntop} title={mpvRuntime.ontop ? 'Unpin MPV window' : 'Pin MPV window on top'}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 17v5"></path>
+                  <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 0-2H8a1 1 0 0 0 0 2 1 1 0 0 1 1 1z"></path>
+                </svg>
+              </button>
+            </div>
+            {#if mpvError}
+              <div class="player-error">
+                {mpvError}
+                <button class="mpv-link" on:click={() => switchEngine('webkit')}>Try the WebKit engine</button>
+              </div>
+            {/if}
           </div>
-        {/if}
-        {#if playerStatus && !playerError}
-          <div class="player-status">
-            <span class="spinner"></span>
-            {playerStatus}
-          </div>
-        {/if}
-        {#if playerError}
-          <div class="player-error">{playerError}</div>
+        {:else}
+          <video
+            bind:this={videoEl}
+            controls={!isVod}
+            autoplay
+            playsinline
+            on:error={handleVideoError}
+            on:timeupdate={handleTimeUpdate}
+            on:canplay={handlePlaybackReady}
+            on:playing={handlePlaybackReady}
+            on:waiting={handlePlaybackWaiting}
+            on:play={() => { isPlaying = true; hidePlayerCursorWhilePlaying(); }}
+            on:pause={() => { isPlaying = false; forceShowPlayerCursor(); }}
+            on:ended={() => { isPlaying = false; forceShowPlayerCursor(); }}
+          >
+            Your browser does not support the video tag.
+          </video>
+          {#if isVod && !playerError}
+            <div class="vod-controls">
+              <button class="vod-play-btn" on:click={togglePlay} title={isPlaying ? 'Pause' : 'Play'}>
+                {#if isPlaying}
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
+                {:else}
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                {/if}
+              </button>
+              <span class="vod-time">{formatTime(displayTime)}</span>
+              <input
+                class="vod-seek"
+                type="range"
+                min="0"
+                max={mediaDuration || 1}
+                step="1"
+                value={displayTime}
+                style:--seek-progress={`${mediaDuration ? (displayTime / mediaDuration) * 100 : 0}%`}
+                on:change={(e) => seekTo(Number(e.currentTarget.value))}
+              />
+              <span class="vod-time">{formatTime(mediaDuration)}</span>
+            </div>
+          {/if}
+          {#if playerStatus && !playerError}
+            <div class="player-status">
+              <span class="spinner"></span>
+              {playerStatus}
+            </div>
+          {/if}
+          {#if playerError}
+            <div class="player-error">{playerError}</div>
+          {/if}
         {/if}
       </div>
     </div>

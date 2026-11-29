@@ -1,4 +1,5 @@
 mod api_types;
+mod mpv;
 
 use api_types::*;
 use serde::de::DeserializeOwned;
@@ -761,56 +762,16 @@ fn parse_seek_time(request: &str) -> f64 {
     0.0
 }
 
-#[command]
-async fn play_stream_mpv(url: String) -> Result<()> {
-    use std::process::Command;
-
-    let socket_path = "/tmp/mpv-socket";
-    let _ = Command::new("pkill").args(["-f", "mpv.*mpv-socket"]).output();
-
-    let mut cmd = Command::new("mpv");
-    cmd.args([
-        "--input-ipc-server",
-        socket_path,
-        "--no-terminal",
-        "--force-window=immediate",
-        "--keep-open=no",
-        "--http-header-fields",
-        "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-        &url,
-    ]);
-
-    cmd.spawn().map_err(|e| format!("Failed to start mpv (is it installed?): {}", e))?;
-    Ok(())
-}
-
-#[command]
-async fn mpv_command(command: String) -> Result<String> {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-
-    let mut stream = UnixStream::connect("/tmp/mpv-socket")
-        .map_err(|e| format!("Failed to connect to mpv: {}", e))?;
-
-    let cmd_json = format!("{{\"command\": [{}]}}\n", command);
-    stream
-        .write_all(cmd_json.as_bytes())
-        .map_err(|e| e.to_string())?;
-
-    let mut buf = [0; 4096];
-    let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&buf[..n]).to_string())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(Mutex::new(None::<TranscodeServer>)))
+        .manage(mpv::MpvState::default())
         .invoke_handler(tauri::generate_handler![
             save_server_config,
             load_server_config,
@@ -835,11 +796,29 @@ pub fn run() {
             get_vod_url,
             get_series_url,
             get_transcode_url,
-            play_stream_mpv,
-            mpv_command
+            mpv::mpv_available,
+            mpv::mpv_start,
+            mpv::mpv_stop,
+            mpv::mpv_command,
+            mpv::mpv_get_property,
+            mpv::mpv_set_property
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        // Make sure the external mpv process never outlives the app.
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            if let Some(state) = app_handle.try_state::<mpv::MpvState>() {
+                if let Ok(mut guard) = state.lock() {
+                    mpv::stop_for_exit(&mut guard);
+                }
+            }
+        }
+    });
 }
 
 fn main() {
