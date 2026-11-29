@@ -363,6 +363,7 @@
   let mpvDebug = '';
   let mpvEventCount = 0;
   let mpvDebugLog: string[] = [];
+  let mpvListenerOk = false;
   let mpvUnlisten: UnlistenFn | null = null;
   
   // Load saved config and favorites on mount
@@ -391,8 +392,11 @@
     console.info('[player] engine:', playerEngine, '| mpv available:', mpvInfo.available, '| saved:', savedEngine);
     try {
       mpvUnlisten = await listenMpvEvents(handleMpvEvent);
+      mpvListenerOk = true;
+      mpvDebug = 'listener:ok';
     } catch (e) {
       console.warn('[mpv] could not subscribe to mpv events', e);
+      mpvDebug = 'listener:err:' + String(e);
     }
     try {
       catalogUnlisten = await listen('catalog-refreshed', () => {
@@ -2622,7 +2626,7 @@
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
-            <span class="player-badge" style="font-size:10px;opacity:.8;" title={mpvDebugLog.join('\n')}>dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution} ev:{mpvEventCount}{mpvDebug ? ' | ' + mpvDebug.slice(0,40) : ''}</span>
+            <span class="player-badge" style="font-size:10px;opacity:.8;" title={mpvDebugLog.join('\n')}>dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution} ev:{mpvEventCount} l:{mpvListenerOk ? 'ok' : 'no'}{mpvDebug ? ' | ' + mpvDebug.slice(0,35) : ''}</span>
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
