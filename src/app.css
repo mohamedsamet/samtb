@@ -3,6 +3,7 @@
   --bg-secondary: #16213e;
   --bg-tertiary: #0f3460;
   --accent: #e94560;
+  --accent-rgb: 233, 69, 96;
   --accent-hover: #ff6b6b;
   --text-primary: #eaeaea;
   --text-secondary: #a0a0a0;
@@ -664,7 +665,11 @@ body {
   height: 80%;
   max-width: 80%;
   max-height: 80%;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.75),
+    0 0 0 1px rgba(255, 255, 255, 0.03),
+    0 0 32px rgba(var(--accent-rgb), 0.08);
 }
 
 .player-modal.engine-mpv .mpv-screen {
@@ -685,8 +690,9 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 16px 24px;
-  border-bottom: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(var(--accent-rgb, 99, 102, 241), 0.06), transparent);
+  border-bottom: 1px solid rgba(var(--accent-rgb), 0.2);
+  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.12), rgba(var(--accent-rgb), 0.02));
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.2);
 }
 
 .player-title {
@@ -951,18 +957,26 @@ body {
 
 .player-bitrate {
   margin-left: 8px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 0.72rem;
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 0.85rem;
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: var(--accent);
-  background: linear-gradient(135deg, rgba(var(--accent-rgb, 99, 102, 241), 0.15), transparent);
-  border: 1px solid rgba(var(--accent-rgb, 99, 102, 241), 0.2);
-  letter-spacing: 0.02em;
-  min-width: 70px;
-  text-align: right;
-  box-shadow: 0 0 8px rgba(var(--accent-rgb, 99, 102, 241), 0.1);
+  font-weight: 700;
+  color: #4ade80;
+  background: linear-gradient(135deg, rgba(74, 222, 128, 0.18), rgba(74, 222, 128, 0.04));
+  border: 1px solid rgba(74, 222, 128, 0.35);
+  letter-spacing: 0.03em;
+  min-width: 110px;
+  text-align: center;
+  box-shadow: 0 0 12px rgba(74, 222, 128, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.player-bitrate .bitrate-label {
+  display: block;
+  font-size: 0.6rem;
+  letter-spacing: 0.15em;
+  opacity: 0.7;
+  margin-bottom: 1px;
 }
 
 .mpv-stage {
@@ -1046,13 +1060,13 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
-  background: linear-gradient(180deg, rgba(15, 15, 20, 0.98), rgba(8, 8, 12, 1));
-  border-top: 1px solid var(--border);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.4);
+  gap: 14px;
+  padding: 14px 24px;
+  background: linear-gradient(180deg, rgba(20, 28, 55, 0.98), rgba(8, 12, 28, 1));
+  border-top: 1px solid rgba(var(--accent-rgb), 0.2);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .mpv-controls .vod-seek {
@@ -1105,16 +1119,18 @@ body {
 
 .mpv-bitrate {
   flex: none;
-  padding: 0 8px;
-  font-size: 0.72rem;
+  padding: 6px 14px;
+  font-size: 0.95rem;
   font-variant-numeric: tabular-nums;
-  color: var(--accent);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  min-width: 64px;
-  text-align: right;
-  background: linear-gradient(135deg, rgba(var(--accent-rgb, 99, 102, 241), 0.15), transparent);
-  border-radius: 4px;
+  color: #4ade80;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  min-width: 90px;
+  text-align: center;
+  background: linear-gradient(135deg, rgba(74, 222, 128, 0.2), rgba(74, 222, 128, 0.05));
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  border-radius: 8px;
+  box-shadow: 0 0 14px rgba(74, 222, 128, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .mpv-volume {

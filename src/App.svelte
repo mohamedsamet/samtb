@@ -8,6 +8,7 @@
     listenMpvEvents,
     mpvAvailable,
     mpvCommand,
+    mpvGetProperty,
     mpvStart,
     mpvStop,
     embedPrepare,
@@ -827,6 +828,7 @@
     try {
       const info = await mpvStart(url, title);
       console.info('[mpv] started', info);
+      startBitratePolling();
     } catch (e) {
       mpvStarting = false;
       mpvRuntime = emptyMpvState();
@@ -838,6 +840,7 @@
 
   async function stopPlayback() {
     clearPlaybackWatchdog();
+    stopBitratePolling();
     playerStatus = '';
     isTranscodedLive = false;
     if (hlsInstance) {
@@ -1163,6 +1166,7 @@
   let lastCacheBytes = 0;
   let lastCacheTime = 0;
   let bitrateText = '—';
+  let bitratePollTimer: ReturnType<typeof setInterval> | null = null;
 
   $: bitrateText = formatBitrate(mpvBitrateEma);
 
@@ -1174,31 +1178,58 @@
     return `${(kb / 1024).toFixed(1)} MB/s`;
   }
 
-  function updateMpvBitrate() {
-    const state = mpvRuntime.demuxerCacheState as Record<string, unknown> | null;
+  /// Fold a demuxer-cache-state object into the EMA bitrate.
+  function applyCacheState(unknownState: unknown) {
+    const state = unknownState as Record<string, unknown> | null;
     if (!state) return;
 
-    // mpv reports the current network input rate directly (bytes/sec) inside
-    // demuxer-cache-state. Prefer it; fall back to measuring fw-bytes deltas.
+    // mpv exposes the current network input rate directly (bytes/sec).
     const rawRate = state['raw-input-rate'];
     if (typeof rawRate === 'number' && Number.isFinite(rawRate) && rawRate > 0) {
       mpvBitrateEma = mpvBitrateEma === 0 ? rawRate : mpvBitrateEma * 0.7 + rawRate * 0.3;
       return;
     }
 
+    // Fallback: measure fw-bytes growth over wall-clock time.
     const fwBytes = state['fw-bytes'];
     if (typeof fwBytes !== 'number' || !Number.isFinite(fwBytes)) return;
     const now = performance.now();
     if (lastCacheTime > 0 && fwBytes > lastCacheBytes) {
       const deltaBytes = fwBytes - lastCacheBytes;
       const deltaSec = (now - lastCacheTime) / 1000;
-      if (deltaSec > 0.1) { // minimum interval to avoid noise
+      if (deltaSec > 0.1) {
         const instantRate = deltaBytes / deltaSec;
         mpvBitrateEma = mpvBitrateEma === 0 ? instantRate : mpvBitrateEma * 0.7 + instantRate * 0.3;
       }
     }
     lastCacheBytes = fwBytes;
     lastCacheTime = now;
+  }
+
+  function updateMpvBitrate() {
+    applyCacheState(mpvRuntime.demuxerCacheState);
+  }
+
+  /// Poll the property directly as a fallback in case the IPC property-change
+  /// events are not delivered reliably. Cheap: one JSON command per second.
+  function startBitratePolling() {
+    stopBitratePolling();
+    bitratePollTimer = setInterval(async () => {
+      if (!mpvRuntime.active || mpvRuntime.eof) return;
+      try {
+        const state = await mpvGetProperty('demuxer-cache-state');
+        applyCacheState(state);
+      } catch {
+        // mpv may have stopped between ticks; ignore.
+      }
+    }, 1000);
+  }
+
+  function stopBitratePolling() {
+    if (bitratePollTimer !== null) {
+      clearInterval(bitratePollTimer);
+      bitratePollTimer = null;
+    }
   }
   
   function handleTimeUpdate() {
@@ -1962,17 +1993,16 @@
       <div class="player-header">
         <div class="player-heading">
           <h3 class="player-title">{playerTitle}</h3>
-          {#if playerEngine === 'mpv' && mpvRuntime.videoCodec}
+          {#if playerEngine === 'mpv'}
             <span class="player-codec-badge badge-native" title={playbackReason}>
-              {mpvRuntime.videoCodec.toUpperCase()}
+              {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'MPV'}
               {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
               <span class="player-codec-mode">native mpv</span>
             </span>
-            {#if mpvRuntime.active && !mpvRuntime.eof}
-              <span class="player-bitrate" title="Current download bitrate">
-                {bitrateText}
-              </span>
-            {/if}
+            <span class="player-bitrate" title="Current download bitrate">
+              <span class="bitrate-label">BITRATE</span>
+              {bitrateText}
+            </span>
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"

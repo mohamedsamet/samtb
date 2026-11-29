@@ -377,13 +377,15 @@ fn build_mpv_command(
     } else if let Some(id) = wid {
         // Render into the X11 child window created by embed.rs.
         cmd.arg(format!("--wid={}", id));
-        cmd.args(["--osc=yes", "--osd-level=1"]);
+        // The app draws its own controls below the video, so disable mpv's OSC
+        // to avoid two overlapping control bars.
+        cmd.args(["--osc=no", "--osd-level=0"]);
     } else {
         cmd.args([
             "--force-window=immediate",
             "--autofit=85%x85%",
-            "--osc=yes",
-            "--osd-level=1",
+            "--osc=no",
+            "--osd-level=0",
         ]);
     }
 
