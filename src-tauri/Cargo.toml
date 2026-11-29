@@ -1,6 +1,6 @@
 [package]
 name = "iptv-app"
-version = "0.2.1-RC"
+version = "0.2.1"
 edition = "2021"
 
 [build-dependencies]
