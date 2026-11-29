@@ -360,6 +360,7 @@
   let mpvRuntime: MpvRuntimeState = emptyMpvState();
   let mpvError = '';
   let mpvStarting = false;
+  let mpvDebug = '';
   let mpvUnlisten: UnlistenFn | null = null;
   
   // Load saved config and favorites on mount
@@ -1018,8 +1019,10 @@
   function handleMpvEvent(event: MpvEvent) {
     const before = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
     mpvRuntime = reduceMpvEvent(mpvRuntime, event);
-    if (event.event === 'property-change' && (event.name === 'video-params' || event.name === 'video-format')) {
-      console.warn('[mpv-debug]', event.name, event.data, 'before', before, 'after', { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution });
+    if (event.event === 'property-change' && (event.name === 'video-params' || event.name === 'video-format' || event.name === 'width' || event.name === 'height' || event.name === 'dwidth' || event.name === 'dheight')) {
+      const after = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
+      mpvDebug = `${event.name}: ${JSON.stringify(event.data)?.slice(0, 120)} | ${before.h}p/${before.r} -> ${after.h}p/${after.r}`;
+      console.warn('[mpv-debug]', event.name, event.data, 'before', before, 'after', after);
     }
     updateMpvBitrate();
     if (event.event === 'file-loaded') {
@@ -1039,6 +1042,7 @@
           const width = Number(w || dw || 0);
           const height = Number(h || dh || 0);
           console.warn('[mpv-debug] file-loaded probe', { w, h, dw, dh, width, height });
+          mpvDebug = `probe: ${JSON.stringify({ w, h, dw, dh })} -> ${height}p`;
           if (height > 0) {
             mpvRuntime = reduceMpvEvent(mpvRuntime, {
               event: 'property-change',
@@ -1052,6 +1056,7 @@
                 data: width,
               });
             }
+            mpvDebug = `probe: ${width}x${height} -> ${mpvRuntime.resolution}`;
           }
         } catch (e) {
           console.warn('[mpv-debug] file-loaded probe failed', e);
@@ -2611,6 +2616,9 @@
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
+            {#if mpvDebug}
+              <span class="player-badge" title={mpvDebug} style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;opacity:.8;">{mpvDebug}</span>
+            {/if}
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
