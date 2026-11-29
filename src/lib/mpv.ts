@@ -221,6 +221,10 @@ function reduceProperty(
       // mpv video-params uses 'w'/'h' for encoded size, 'dw'/'dh' for display size
       const width = asNumber(params.w ?? params.dw);
       const height = asNumber(params.h ?? params.dh);
+      // Ignore empty/zero updates - mpv can emit null/zeroed video-params during transitions
+      if (height <= 0) {
+        return state;
+      }
       // Standard resolution thresholds:
       // SD: < 720, HD: 720-1079 (720p), FHD: 1080-1439 (1080p), 1.5K: 1440-2159 (1440p), 4K: >= 2160 (2160p)
       const resolution = height >= 2160 ? '4k' : height >= 1440 ? 'sqhd' : height >= 1080 ? 'fhd' : height >= 720 ? 'hd' : 'sd';
