@@ -2089,6 +2089,7 @@
                 {:else}
                   <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
                 {/if}
+                <span class="mpv-btn-label">{mpvRuntime.paused || mpvRuntime.eof ? 'Play' : 'Pause'}</span>
               </button>
               <span class="mpv-bitrate" title="Current download bitrate">
                 {bitrateText}
@@ -2098,6 +2099,7 @@
                   <path d="M3 12a9 9 0 1 0 3-6.7"></path>
                   <path d="M3 4v5h5"></path>
                 </svg>
+                <span class="mpv-btn-label">Restart</span>
               </button>
               <span class="vod-time">{formatTime(mpvRuntime.timePos)}</span>
               {#if mpvRuntime.duration > 0}
@@ -2129,6 +2131,7 @@
                     <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
                   </svg>
                 {/if}
+                <span class="mpv-btn-label">{mpvRuntime.mute ? 'Unmute' : 'Mute'}</span>
               </button>
               <input
                 class="mpv-volume"
@@ -2156,12 +2159,14 @@
                     <path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>
                   </svg>
                 {/if}
+                <span class="mpv-btn-label">{mpvRuntime.fullscreen ? 'Window' : 'Full'}</span>
               </button>
               <button class="mpv-btn" class:active={mpvRuntime.ontop} on:click={mpvToggleOntop} title={mpvRuntime.ontop ? 'Unpin MPV window' : 'Pin MPV window on top'}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M12 17v5"></path>
                   <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 0-2H8a1 1 0 0 0 0 2 1 1 0 0 1 1 1z"></path>
                 </svg>
+                <span class="mpv-btn-label">Pin</span>
               </button>
             </div>
             {#if mpvError}
