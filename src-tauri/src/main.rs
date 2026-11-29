@@ -14,6 +14,12 @@ type Result<T> = std::result::Result<T, String>;
 
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+/// App version from the crate metadata, exposed to the UI.
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Local transcoding server state
 struct TranscodeServer {
     handle: Option<std::thread::JoinHandle<()>>,
@@ -774,6 +780,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(None::<TranscodeServer>)))
         .manage(mpv::MpvState::default())
         .invoke_handler(tauri::generate_handler![
+            app_version,
             save_server_config,
             load_server_config,
             load_favorites,
