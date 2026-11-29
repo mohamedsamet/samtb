@@ -1107,9 +1107,16 @@
       const info = await mpvStart(url, title, { fullscreen: preserveFullscreen });
       console.info('[mpv] started', info);
       // If preserving fullscreen, also set the Tauri window to fullscreen
+      // and reposition the embedded window to fill the screen
       if (preserveFullscreen) {
         await embedFullscreen(true).catch(() => {});
         mpvRuntime = { ...mpvRuntime, fullscreen: true };
+        // Wait for CSS transition and reposition the embedded window
+        await tick();
+        requestAnimationFrame(() => {
+          const rect = getEmbedRect();
+          if (rect) void embedReposition(rect).catch(() => {});
+        });
       }
       startBitratePolling();
     } catch (e) {
