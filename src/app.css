@@ -700,6 +700,14 @@ body {
   background-color: #000;
 }
 
+/* In fullscreen the video should fill the screen — no chrome. Escape exits. */
+.player-modal.engine-mpv.fullscreen .player-header,
+.player-modal.engine-mpv.fullscreen .mpv-controls,
+.player-modal.engine-mpv.fullscreen .player-note,
+.player-modal.engine-mpv.fullscreen .player-error {
+  display: none;
+}
+
 .player-header {
   display: flex;
   align-items: center;
