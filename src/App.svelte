@@ -170,6 +170,80 @@
     warning: string;
   }
   
+  // Tooltip state
+  let tooltipVisible = false;
+  let tooltipText = '';
+  let tooltipTarget: HTMLElement | null = null;
+  
+  // Check if element's text is truncated (has ellipsis)
+  function isTextTruncated(element: HTMLElement): boolean {
+    return element.scrollWidth > element.clientWidth;
+  }
+  
+  function showTooltip(text: string, target: HTMLElement) {
+    // Find the name element inside the card to check if it's truncated
+    const nameEl = target.querySelector('.stream-name, .series-name, .category-name') as HTMLElement;
+    if (!nameEl || !isTextTruncated(nameEl)) {
+      return; // Don't show tooltip if text fits
+    }
+    tooltipText = text;
+    tooltipTarget = target;
+    tooltipVisible = true;
+  }
+  function hideTooltip() {
+    tooltipVisible = false;
+    tooltipTarget = null;
+  }
+
+  // Svelte action for tooltip positioning
+  function tooltipPosition(node: HTMLElement, target: HTMLElement) {
+    function updatePosition() {
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      
+      // Position below the target, centered horizontally
+      let left = rect.left + rect.width / 2 - nodeRect.width / 2;
+      let top = rect.bottom + 8; // 8px gap below card
+      
+      // Keep within viewport horizontally
+      if (left < 8) left = 8;
+      if (left + nodeRect.width > viewportWidth - 8) {
+        left = viewportWidth - nodeRect.width - 8;
+      }
+      
+      // If not enough space below, position above
+      if (top + nodeRect.height > viewportHeight - 8) {
+        top = rect.top - nodeRect.height - 8;
+      }
+      
+      // Keep within viewport vertically
+      if (top < 8) {
+        top = 8;
+      }
+      
+      node.style.left = `${left}px`;
+      node.style.top = `${top}px`;
+    }
+    
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition);
+    
+    return {
+      update(newTarget: HTMLElement) {
+        target = newTarget;
+        updatePosition();
+      },
+      destroy() {
+        window.removeEventListener('resize', updatePosition);
+        window.removeEventListener('scroll', updatePosition);
+      }
+    };
+  }
+
   // State
   let appVersion = '';
   let serverConfig: ServerConfig | null = null;
@@ -1771,7 +1845,12 @@
         {:else if filteredAllStreams.length > 0}
           <div class="stream-grid">
             {#each filteredAllStreams as stream}
-              <div class="stream-card" on:click={() => playLiveStream(stream)}>
+              <div 
+                class="stream-card" 
+                on:click={() => playLiveStream(stream)}
+                on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
+                on:mouseleave={hideTooltip}
+              >
                 <div class="stream-thumbnail">
                   {#if stream.stream_icon}
                     <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
@@ -1963,12 +2042,16 @@
           {#each (activeCategory === 'live' ? getFilteredCategories(liveCategories) : 
                    activeCategory === 'vod' ? getFilteredCategories(vodCategories) : 
                    getFilteredCategories(seriesCategories)) as category}
-            <div class="category-card" 
-                 on:click={() => {
-                   if (activeCategory === 'live') loadLiveStreams(category.category_id);
-                   else if (activeCategory === 'vod') loadVodStreams(category.category_id);
-                   else loadSeriesStreams(category.category_id);
-                 }}>
+            <div 
+              class="category-card" 
+              on:click={() => {
+                    if (activeCategory === 'live') loadLiveStreams(category.category_id);
+                    else if (activeCategory === 'vod') loadVodStreams(category.category_id);
+                    else loadSeriesStreams(category.category_id);
+                  }}
+              on:mouseenter={(e) => showTooltip(category.category_name, e.currentTarget)}
+              on:mouseleave={hideTooltip}
+            >
               <div class="category-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   {#snippet icon()}
@@ -1984,7 +2067,12 @@
       {:else if activeView === 'live'}
         <div class="stream-grid">
           {#each getFilteredStreams(liveStreams) as stream}
-            <div class="stream-card" on:click={() => playLiveStream(stream)}>
+            <div 
+              class="stream-card" 
+              on:click={() => playLiveStream(stream)}
+              on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
+              on:mouseleave={hideTooltip}
+            >
               <div class="stream-thumbnail">
                 {#if stream.stream_icon}
                   <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
@@ -2029,7 +2117,12 @@
       {:else if activeView === 'vod'}
         <div class="stream-grid">
           {#each filteredVodStreams as stream}
-            <div class="stream-card" on:click={() => playVodStream(stream)}>
+            <div 
+              class="stream-card" 
+              on:click={() => playVodStream(stream)}
+              on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
+              on:mouseleave={hideTooltip}
+            >
               <div class="stream-thumbnail poster">
                 {#if stream.stream_icon}
                   <img src={stream.stream_icon} alt={stream.name} loading="lazy" decoding="async" />
@@ -2142,7 +2235,12 @@
           <!-- Series Grid -->
           <div class="series-grid">
             {#each filteredSeriesStreams as series}
-              <div class="series-card" on:click={() => loadSeriesInfo(series)}>
+              <div 
+                class="series-card" 
+                on:click={() => loadSeriesInfo(series)}
+                on:mouseenter={(e) => showTooltip(series.name, e.currentTarget)}
+                on:mouseleave={hideTooltip}
+              >
                 <div class="series-poster">
                   {#if series.cover}
                     <img src={series.cover} alt={series.name} loading="lazy" decoding="async" />
@@ -2190,7 +2288,12 @@
         {#if filteredFavorites.length > 0}
           <div class="stream-grid">
             {#each filteredFavorites as fav}
-              <div class="stream-card" on:click={() => playFavorite(fav)}>
+              <div 
+                class="stream-card" 
+                on:click={() => playFavorite(fav)}
+                on:mouseenter={(e) => showTooltip(fav.name, e.currentTarget)}
+                on:mouseleave={hideTooltip}
+              >
                 <div class="stream-thumbnail">
                   {#if fav.stream_icon}
                     <img src={fav.stream_icon} alt={fav.name} loading="lazy" decoding="async" />
@@ -2240,7 +2343,12 @@
         {#if filteredChannelList.length > 0}
           <div class="stream-grid">
             {#each filteredChannelList as ch}
-              <div class="stream-card" on:click={() => playFavorite(ch)}>
+              <div 
+                class="stream-card" 
+                on:click={() => playFavorite(ch)}
+                on:mouseenter={(e) => showTooltip(ch.name, e.currentTarget)}
+                on:mouseleave={hideTooltip}
+              >
                 <div class="stream-thumbnail">
                   {#if ch.stream_icon}
                     <img src={ch.stream_icon} alt={ch.name} loading="lazy" decoding="async" />
@@ -2283,6 +2391,16 @@
     </div>
   </main>
 </div>
+
+<!-- Tooltip -->
+{#if tooltipVisible && tooltipTarget}
+  <div 
+    class="custom-tooltip"
+    use:tooltipPosition={tooltipTarget}
+  >
+    {tooltipText}
+  </div>
+{/if}
 
 <!-- Config Modal -->
 {#if showConfigModal}
