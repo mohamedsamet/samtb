@@ -869,7 +869,7 @@
     await rememberRecentChannel(fav);
   }
   
-  async function playLiveStream(stream: Stream, streamList: Stream[] = []) {
+  async function playLiveStream(stream: Stream, streamList: Stream[] = [], preserveFullscreen: boolean = false) {
     const url = buildLiveUrl(stream.stream_id);
     if (!url) return;
     
@@ -878,7 +878,7 @@
     currentChannelList = streamList.length > 0 ? streamList : liveStreams;
     currentChannelIndex = currentChannelList.findIndex(s => s.stream_id === stream.stream_id);
     
-    openPlayer(url, stream.name);
+    openPlayer(url, stream.name, preserveFullscreen);
     await rememberRecentChannel(stream);
   }
   
@@ -908,7 +908,7 @@
   function switchToChannelAtIndex(index: number) {
     if (index >= 0 && index < currentChannelList.length) {
       const stream = currentChannelList[index];
-      playLiveStream(stream, currentChannelList);
+      playLiveStream(stream, currentChannelList, mpvRuntime.fullscreen);
     }
   }
 
@@ -972,19 +972,19 @@
     }
   }
 
-  async function openPlayer(url: string, title: string) {
+  async function openPlayer(url: string, title: string, preserveFullscreen: boolean = false) {
     playerUrl = url;
     playerTitle = title;
     playerError = '';
     forceShowPlayerCursor();
     showPlayer = true;
     await tick();
-    await startWithCurrentEngine(url, title);
+    await startWithCurrentEngine(url, title, preserveFullscreen);
   }
 
-  async function startWithCurrentEngine(url: string, title: string) {
+  async function startWithCurrentEngine(url: string, title: string, preserveFullscreen: boolean = false) {
     if (playerEngine === 'mpv' && mpvInfo?.available) {
-      await startMpvPlayback(url, title);
+      await startMpvPlayback(url, title, preserveFullscreen);
     } else {
       await startPlayback(url);
     }
@@ -1033,9 +1033,11 @@
     if (showPlayer && canSwitchChannel() && (playerEngine === 'mpv' || playerEngine === 'webkit')) {
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
+        e.stopPropagation();
         playNextChannel();
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault();
+        e.stopPropagation();
         playPrevChannel();
       }
     }
@@ -1066,11 +1068,16 @@
     };
   }
 
-  async function startMpvPlayback(url: string, title: string) {
+  async function startMpvPlayback(url: string, title: string, preserveFullscreen: boolean = false) {
     await stopPlayback();
     mpvError = '';
     mpvStarting = true;
-    mpvRuntime = { ...emptyMpvState(), active: true, starting: true };
+    // Initialize runtime with preserved fullscreen state
+    const initialState = emptyMpvState();
+    if (preserveFullscreen) {
+      initialState.fullscreen = true;
+    }
+    mpvRuntime = { ...initialState, active: true, starting: true };
     playerError = '';
     playerStatus = 'Starting native MPV playback…';
     playbackWarning = '';
@@ -1097,8 +1104,13 @@
       await embedHide().catch(() => {});
     }
     try {
-      const info = await mpvStart(url, title);
+      const info = await mpvStart(url, title, { fullscreen: preserveFullscreen });
       console.info('[mpv] started', info);
+      // If preserving fullscreen, also set the Tauri window to fullscreen
+      if (preserveFullscreen) {
+        await embedFullscreen(true).catch(() => {});
+        mpvRuntime = { ...mpvRuntime, fullscreen: true };
+      }
       startBitratePolling();
     } catch (e) {
       mpvStarting = false;
