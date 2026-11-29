@@ -45,7 +45,7 @@ cargo tauri dev
 
 Tauri release builds **must** include the `custom-protocol` feature. Without it, the app tries to load the dev server at `http://localhost:1420` instead of the embedded frontend.
 
-### Release steps
+### Build release binary
 
 ```bash
 # From the repository root
@@ -66,7 +66,7 @@ cd src-tauri
 cargo build --release --features custom-protocol
 ```
 
-### Output artifacts
+Output:
 
 | Artifact | Path |
 |----------|------|
@@ -83,7 +83,7 @@ export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$PATH"
 npm run tauri -- build --features custom-protocol
 ```
 
-This uses the `beforeBuildCommand` from `src-tauri/tauri.conf.json` (`npm run build`) and produces bundle artifacts under `src-tauri/target/release/bundle/`.
+This uses `beforeBuildCommand` from `src-tauri/tauri.conf.json` (`npm run build`) and produces bundle artifacts under `src-tauri/target/release/bundle/`.
 
 ### Verify the release binary
 
@@ -102,6 +102,86 @@ strings ./src-tauri/target/release/iptv-app | grep -oE "index-[A-Za-z0-9_-]+\.(j
 
 # 3. Smoke test launch
 ./src-tauri/target/release/iptv-app
+```
+
+### Create a Release Candidate (RC)
+
+Use a dedicated branch/PR; do **not** commit directly to `master`/`main`. A human maintainer reviews and merges the PR.
+
+```bash
+# 1. Start from up-to-date master
+git checkout master
+git pull origin master
+
+# 2. Create an RC branch
+git checkout -b chore/bump-X.Y.Z-rc
+
+# 3. Bump version in all app metadata files
+#    - package.json               -> "version": "X.Y.Z-RC"
+#    - src-tauri/Cargo.toml       -> version = "X.Y.Z-RC"
+#    - src-tauri/tauri.conf.json  -> "version": "X.Y.Z-RC"
+#    Update Cargo.lock by running a cargo command after the bump:
+cd src-tauri
+cargo check
+cd ..
+
+# 4. Verify the RC build (custom protocol required)
+export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$PATH"
+npm ci
+npm run build
+cd src-tauri
+cargo build --release --features custom-protocol
+cd ..
+
+# 5. Commit and push the RC branch
+git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
+git commit -m "chore: bump version to X.Y.Z-RC"
+git push -u origin chore/bump-X.Y.Z-rc
+```
+
+Then open a PR targeting `master`, e.g. `chore: bump version to X.Y.Z-RC`. After human review/approval, a maintainer merges it to `master`.
+
+### Promote RC to final release
+
+After the RC PR is merged to `master` by a maintainer:
+
+```bash
+# 1. Start from merged master
+git checkout master
+git pull origin master
+
+# 2. Create a release branch
+git checkout -b release/X.Y.Z
+
+# 3. Bump versions to the final release (remove -RC)
+#    - package.json               -> "version": "X.Y.Z"
+#    - src-tauri/Cargo.toml       -> version = "X.Y.Z"
+#    - src-tauri/tauri.conf.json  -> "version": "X.Y.Z"
+cd src-tauri
+cargo check
+cd ..
+
+# 4. Build/verify with custom protocol
+export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$PATH"
+npm ci
+npm run build
+cd src-tauri
+cargo build --release --features custom-protocol
+cd ..
+
+# 5. Commit and push
+git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
+git commit -m "chore: release X.Y.Z"
+git push -u origin release/X.Y.Z
+```
+
+Open a PR targeting `master`. After a human maintainer merges the release PR, tag the release from `master`:
+
+```bash
+git checkout master
+git pull origin master
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push origin vX.Y.Z
 ```
 
 ## Desktop Installation
