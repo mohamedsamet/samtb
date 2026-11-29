@@ -805,7 +805,8 @@ pub fn run() {
             mpv::mpv_set_property,
             embed::embed_prepare,
             embed::embed_reposition,
-            embed::embed_hide
+            embed::embed_hide,
+            embed::embed_fullscreen
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

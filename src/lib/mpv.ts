@@ -127,6 +127,12 @@ export async function embedHide(): Promise<void> {
   return invoke('embed_hide');
 }
 
+/// Toggle fullscreen for the embedded video window (X11). mpv's own
+/// fullscreen property cannot work with --wid.
+export async function embedFullscreen(enabled: boolean): Promise<void> {
+  return invoke('embed_fullscreen', { enabled });
+}
+
 export async function mpvCommand(
   args: Array<string | number | boolean>,
 ): Promise<unknown> {

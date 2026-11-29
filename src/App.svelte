@@ -14,6 +14,7 @@
     embedPrepare,
     embedReposition,
     embedHide,
+    embedFullscreen,
     reduceMpvEvent,
     type MpvAvailability,
     type MpvEvent,
@@ -249,6 +250,7 @@
       console.warn('[mpv] could not subscribe to mpv events', e);
     }
     window.addEventListener('resize', handlePlayerResize);
+    window.addEventListener('keydown', handleGlobalKeydown);
 
     try {
       const savedFavorites = await invoke<Favorite[]>('load_favorites');
@@ -284,6 +286,7 @@
 
   onDestroy(() => {
     window.removeEventListener('resize', handlePlayerResize);
+    window.removeEventListener('keydown', handleGlobalKeydown);
     mpvUnlisten?.();
     void mpvStop().catch(() => {});
     void embedHide().catch(() => {});
@@ -766,7 +769,16 @@
     } else if (event.event === 'property-change') {
       if (event.name === 'pause') {
         isPlaying = !mpvRuntime.paused && !mpvRuntime.eof;
+      } else if (event.name === 'fullscreen' && playerEngine === 'mpv' && mpvRuntime.active) {
+        // mpv's OSC may toggle fullscreen itself; keep the X11 window in sync.
+        void embedFullscreen(mpvRuntime.fullscreen).catch(() => {});
       }
+    }
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && showPlayer && mpvRuntime.fullscreen) {
+      void mpvToggleFullscreen();
     }
   }
 
@@ -1305,8 +1317,16 @@
   }
 
   async function mpvToggleFullscreen() {
+    const enabled = !mpvRuntime.fullscreen;
     try {
-      await mpvCommand(['set_property', 'fullscreen', !mpvRuntime.fullscreen]);
+      if (playerEngine === 'mpv' && mpvRuntime.active) {
+        // With --wid, mpv cannot go fullscreen itself — drive the embedded
+        // X11 window directly instead.
+        await embedFullscreen(enabled);
+      } else {
+        await mpvCommand(['set_property', 'fullscreen', enabled]);
+      }
+      mpvRuntime = { ...mpvRuntime, fullscreen: enabled };
     } catch (e) {
       mpvError = String(e);
     }
