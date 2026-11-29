@@ -131,6 +131,7 @@
   }
   
   // State
+  let appVersion = '';
   let serverConfig: ServerConfig | null = null;
   let showConfigModal = false;
   let configForm = { url: '', username: '', password: '' };
@@ -228,6 +229,12 @@
   
   // Load saved config and favorites on mount
   onMount(async () => {
+    // Version comes from the Rust backend so the UI never drifts from the build.
+    try {
+      appVersion = await invoke<string>('app_version');
+    } catch (e) {
+      console.warn('[app] version lookup failed', e);
+    }
     // Detect the native mpv engine early; fall back to WebKit when missing.
     try {
       mpvInfo = await mpvAvailable();
@@ -1436,6 +1443,9 @@
   <aside class="sidebar">
     <div class="sidebar-header">
       <h1 class="sidebar-title">IPTV Player</h1>
+      {#if appVersion}
+        <span class="app-version">v{appVersion}</span>
+      {/if}
     </div>
     
     <nav class="sidebar-nav">
@@ -1532,9 +1542,9 @@
     <header class="content-header">
       <h2 class="content-title">
         {#if activeView === 'categories'}
-          {activeCategory === 'live' && 'Live TV Categories'}
-          {activeCategory === 'vod' && 'Movie Categories'}
-          {activeCategory === 'series' && 'Series Categories'}
+          {activeCategory === 'live' ? 'Live TV Categories' : ''}
+          {activeCategory === 'vod' ? 'Movie Categories' : ''}
+          {activeCategory === 'series' ? 'Series Categories' : ''}
         {:else if activeView === 'live'}
           Live Channels
         {:else if activeView === 'vod'}
