@@ -479,6 +479,11 @@ pub fn load_catalog_data(app: &AppHandle) -> Result<CatalogView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     fn entry(id: i32, name: &str, date: &str) -> CatalogEntry {
         CatalogEntry {
@@ -673,5 +678,211 @@ mod tests {
         assert_eq!(snapshot.server_key, "");
         assert_eq!(snapshot.channels[0].category, "");
         assert_eq!(snapshot.channels[0].date, "");
+    }
+
+    fn mock_provider(bodies: Vec<String>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            for body in bodies {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() > deadline {
+                                panic!("mock provider timed out waiting for a request");
+                            }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("mock provider accept failed: {e}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{}", addr), handle)
+    }
+
+    fn live_json(items: &[(i32, &str, &str)]) -> String {
+        let values: Vec<_> = items
+            .iter()
+            .map(|(id, name, added)| {
+                json!({
+                    "stream_id": id,
+                    "name": name,
+                    "added": added,
+                    "category_id": "1",
+                    "stream_type": "live"
+                })
+            })
+            .collect();
+        serde_json::to_string(&values).unwrap()
+    }
+
+    fn vod_json(items: &[(i32, &str, &str)]) -> String {
+        let values: Vec<_> = items
+            .iter()
+            .map(|(id, name, added)| {
+                json!({
+                    "stream_id": id,
+                    "name": name,
+                    "added": added,
+                    "category_id": "2",
+                    "container_extension": "mkv"
+                })
+            })
+            .collect();
+        serde_json::to_string(&values).unwrap()
+    }
+
+    fn series_json(items: &[(i32, &str, &str)]) -> String {
+        let values: Vec<_> = items
+            .iter()
+            .map(|(id, name, modified)| {
+                json!({
+                    "series_id": id,
+                    "name": name,
+                    "last_modified": modified,
+                    "category_id": "3"
+                })
+            })
+            .collect();
+        serde_json::to_string(&values).unwrap()
+    }
+
+    /// Exercise the real provider-response -> snapshot -> diff pipeline with a
+    /// mock IPTV server: a channel is added, one dropped, one merely renamed,
+    /// a movie added and a series removed between two daily checks.
+    #[tokio::test]
+    async fn changed_provider_data_produces_daily_diff() {
+        let (url1, server1) = mock_provider(vec![
+            live_json(&[(1, "CNN", "2020-01-01"), (2, "BBC", "2020-02-02")]),
+            vod_json(&[(10, "Movie A", "2020-03-03")]),
+            series_json(&[(20, "Show A", "2020-04-04")]),
+        ]);
+        let config1 = ServerConfig {
+            url: url1,
+            username: "user".to_string(),
+            password: "pass".to_string(),
+        };
+        let key = server_key(&config1).unwrap();
+        let mut first = fetch_snapshot(&config1, &key).await.unwrap();
+        first.refreshed_at = "2026-11-28".to_string();
+        server1.join().unwrap();
+
+        let (url2, server2) = mock_provider(vec![
+            live_json(&[
+                (2, "BBC World", "2020-02-02"),
+                (3, "New TV", "2026-11-28"),
+            ]),
+            vod_json(&[
+                (10, "Movie A", "2020-03-03"),
+                (11, "Movie B", "2026-11-27"),
+            ]),
+            series_json(&[]),
+        ]);
+        let config2 = ServerConfig {
+            url: url2,
+            ..config1.clone()
+        };
+        let mut second = fetch_snapshot(&config2, &key).await.unwrap();
+        second.refreshed_at = "2026-11-29".to_string();
+        second.server_key = key.clone();
+        server2.join().unwrap();
+
+        let report = build_report_at(
+            Some(&first),
+            &second,
+            "2026-11-29",
+            "2026-11-29T10:00:00",
+        );
+        assert!(!report.baseline);
+        assert_eq!(report.previous_date, "2026-11-28");
+        assert_eq!(report.checked_at, "2026-11-29T10:00:00");
+
+        assert_eq!(report.channels.added.len(), 1);
+        assert_eq!(report.channels.added[0].name, "New TV");
+        assert_eq!(report.channels.added[0].provider_date, "2026-11-28");
+        assert_eq!(report.channels.added[0].detected_at, "2026-11-29");
+        assert_eq!(report.channels.dropped.len(), 1);
+        assert_eq!(report.channels.dropped[0].name, "CNN");
+        assert_eq!(report.channels.dropped[0].detected_at, "2026-11-29");
+        // A rename keeps the same provider id, so it is neither added nor dropped.
+        assert!(report.channels.added.iter().all(|i| i.name != "BBC World"));
+        assert!(report.channels.dropped.iter().all(|i| i.name != "BBC World"));
+
+        assert_eq!(report.movies.added.len(), 1);
+        assert_eq!(report.movies.added[0].name, "Movie B");
+        assert!(report.movies.dropped.is_empty());
+        assert_eq!(report.series.dropped.len(), 1);
+        assert_eq!(report.series.dropped[0].name, "Show A");
+        assert_eq!(report.change_count(), 4);
+    }
+
+    /// A second check on the same day must still compare against yesterday's
+    /// snapshot, otherwise the UI would replace today's diff with an empty one.
+    #[tokio::test]
+    async fn same_day_recheck_uses_original_baseline() {
+        let (url1, server1) = mock_provider(vec![
+            live_json(&[(1, "CNN", "2020-01-01")]),
+            vod_json(&[]),
+            series_json(&[]),
+        ]);
+        let config1 = ServerConfig {
+            url: url1,
+            username: "user".to_string(),
+            password: "pass".to_string(),
+        };
+        let key = server_key(&config1).unwrap();
+        let mut yesterday = fetch_snapshot(&config1, &key).await.unwrap();
+        yesterday.refreshed_at = "2026-11-28".to_string();
+        server1.join().unwrap();
+
+        let (url2, server2) = mock_provider(vec![
+            live_json(&[(2, "New TV", "2026-11-28")]),
+            vod_json(&[]),
+            series_json(&[]),
+        ]);
+        let config2 = ServerConfig {
+            url: url2,
+            ..config1.clone()
+        };
+        let mut today = fetch_snapshot(&config2, &key).await.unwrap();
+        today.refreshed_at = "2026-11-29".to_string();
+        today.server_key = key.clone();
+        server2.join().unwrap();
+
+        let (url3, server3) = mock_provider(vec![
+            live_json(&[(2, "New TV", "2026-11-28"), (3, "Late TV", "2026-11-29")]),
+            vod_json(&[]),
+            series_json(&[]),
+        ]);
+        let config3 = ServerConfig {
+            url: url3,
+            ..config1.clone()
+        };
+        let mut rechecked = fetch_snapshot(&config3, &key).await.unwrap();
+        rechecked.refreshed_at = "2026-11-29".to_string();
+        rechecked.server_key = key.clone();
+        server3.join().unwrap();
+
+        let baseline = baseline_for_refresh(Some(&today), Some(&yesterday), "2026-11-29", &key)
+            .expect("same-day recheck should keep yesterday as baseline");
+        let report = build_report_at(Some(&baseline), &rechecked, "2026-11-29", "2026-11-29T11:00:00");
+        assert_eq!(report.previous_date, "2026-11-28");
+        assert_eq!(report.channels.added.len(), 2);
+        assert_eq!(report.channels.dropped.len(), 1);
+        assert_eq!(report.channels.dropped[0].name, "CNN");
+        assert_eq!(report.change_count(), 3);
     }
 }
