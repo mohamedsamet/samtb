@@ -2616,9 +2616,7 @@
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
-            {#if mpvDebug}
-              <span class="player-badge" title={mpvDebug} style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;opacity:.8;">{mpvDebug}</span>
-            {/if}
+            <span class="player-badge" style="font-size:10px;opacity:.8;">dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution}{mpvDebug ? ' | ' + mpvDebug.slice(0,60) : ''}</span>
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
