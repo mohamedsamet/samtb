@@ -21,7 +21,9 @@
     type MpvRuntimeState,
     type EmbedRect,
   } from './lib/mpv';
-  
+
+  const APP_VERSION = '0.2.1-RC';
+
   // Types
   interface ServerConfig {
     url: string;
@@ -1436,6 +1438,7 @@
   <aside class="sidebar">
     <div class="sidebar-header">
       <h1 class="sidebar-title">IPTV Player</h1>
+      <span class="app-version">v{APP_VERSION}</span>
     </div>
     
     <nav class="sidebar-nav">
@@ -1532,9 +1535,9 @@
     <header class="content-header">
       <h2 class="content-title">
         {#if activeView === 'categories'}
-          {activeCategory === 'live' && 'Live TV Categories'}
-          {activeCategory === 'vod' && 'Movie Categories'}
-          {activeCategory === 'series' && 'Series Categories'}
+          {activeCategory === 'live' ? 'Live TV Categories' : ''}
+          {activeCategory === 'vod' ? 'Movie Categories' : ''}
+          {activeCategory === 'series' ? 'Series Categories' : ''}
         {:else if activeView === 'live'}
           Live Channels
         {:else if activeView === 'vod'}
