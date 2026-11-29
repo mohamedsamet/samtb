@@ -235,6 +235,19 @@ function reduceProperty(
         resolution,
       };
     }
+    case 'width':
+    case 'dwidth': {
+      const w = asNumber(data);
+      if (w <= 0) return state;
+      return { ...state, videoWidth: w };
+    }
+    case 'height':
+    case 'dheight': {
+      const h = asNumber(data);
+      if (h <= 0) return state;
+      const resolution = h >= 2160 ? '4k' : h >= 1440 ? 'sqhd' : h >= 1080 ? 'fhd' : h >= 720 ? 'hd' : 'sd';
+      return { ...state, videoHeight: h, resolution };
+    }
     case 'audio-codec-name':
       return { ...state, audioCodec: asString(data) };
     case 'audio-params': {

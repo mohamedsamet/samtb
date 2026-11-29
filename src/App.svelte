@@ -1016,7 +1016,11 @@
   }
 
   function handleMpvEvent(event: MpvEvent) {
+    const before = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
     mpvRuntime = reduceMpvEvent(mpvRuntime, event);
+    if (event.event === 'property-change' && (event.name === 'video-params' || event.name === 'video-format')) {
+      console.warn('[mpv-debug]', event.name, event.data, 'before', before, 'after', { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution });
+    }
     updateMpvBitrate();
     if (event.event === 'file-loaded') {
       mpvStarting = false;
