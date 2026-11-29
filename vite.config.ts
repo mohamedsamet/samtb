@@ -14,5 +14,8 @@ export default defineConfig({
   },
   server: {
     port: 1420,
+    // Tauri always connects to 1420. If an old dev server is still running,
+    // Vite would silently pick 1421 and Tauri would load stale assets.
+    strictPort: true,
   },
 });

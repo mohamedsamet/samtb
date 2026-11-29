@@ -686,11 +686,16 @@ body {
   justify-content: space-between;
   padding: 16px 24px;
   border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(var(--accent-rgb, 99, 102, 241), 0.06), transparent);
 }
 
 .player-title {
   font-size: 1.1rem;
   font-weight: 600;
+  background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent) 120%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
 }
 
 .player-heading {
@@ -707,12 +712,13 @@ body {
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background-color: var(--bg-tertiary);
+  background: linear-gradient(135deg, var(--bg-tertiary), rgba(var(--accent-rgb, 99, 102, 241), 0.08));
   color: var(--text-secondary);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
 }
 
 .player-codec-badge.badge-remux {
@@ -742,19 +748,26 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background-color: var(--bg-tertiary);
+  background: linear-gradient(135deg, var(--bg-tertiary), rgba(0, 0, 0, 0.2));
   border: 1px solid var(--border);
   color: var(--text-primary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
+  transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
 .player-close:hover {
-  background-color: var(--accent);
+  background: var(--accent);
   border-color: var(--accent);
+  transform: scale(1.08);
+  box-shadow: 0 4px 16px rgba(var(--accent-rgb, 99, 102, 241), 0.35);
+}
+
+.player-close:active {
+  transform: scale(0.95);
 }
 
 .player-container {

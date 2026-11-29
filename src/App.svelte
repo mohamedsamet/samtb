@@ -235,6 +235,7 @@
     } else {
       playerEngine = 'mpv';
     }
+    console.info('[player] engine:', playerEngine, '| mpv available:', mpvInfo.available, '| saved:', savedEngine);
     try {
       mpvUnlisten = await listenMpvEvents(handleMpvEvent);
     } catch (e) {
@@ -1100,14 +1101,16 @@
       : `${m}:${String(s).padStart(2, '0')}`;
   }
 
-  // Bitrate calculator state (exponential moving average)
+  // Bitrate calculator state (exponential moving average).
+  // Svelte 5 wraps function calls in the template with untrack(), so reading
+  // mpvBitrateEma through a getter would never re-render. Keep a reactive
+  // formatted string instead and bind the UI to that.
   let mpvBitrateEma = 0;
   let lastCacheBytes = 0;
   let lastCacheTime = 0;
+  let bitrateText = '—';
 
-  function getMpvBitrate(): number {
-    return mpvBitrateEma;
-  }
+  $: bitrateText = formatBitrate(mpvBitrateEma);
 
   function formatBitrate(bytesPerSec: number): string {
     if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
@@ -1119,7 +1122,16 @@
 
   function updateMpvBitrate() {
     const state = mpvRuntime.demuxerCacheState as Record<string, unknown> | null;
-    if (!state || !mpvRuntime.demuxerViaNetwork) return;
+    if (!state) return;
+
+    // mpv reports the current network input rate directly (bytes/sec) inside
+    // demuxer-cache-state. Prefer it; fall back to measuring fw-bytes deltas.
+    const rawRate = state['raw-input-rate'];
+    if (typeof rawRate === 'number' && Number.isFinite(rawRate) && rawRate > 0) {
+      mpvBitrateEma = mpvBitrateEma === 0 ? rawRate : mpvBitrateEma * 0.7 + rawRate * 0.3;
+      return;
+    }
+
     const fwBytes = state['fw-bytes'];
     if (typeof fwBytes !== 'number' || !Number.isFinite(fwBytes)) return;
     const now = performance.now();
@@ -1128,7 +1140,6 @@
       const deltaSec = (now - lastCacheTime) / 1000;
       if (deltaSec > 0.1) { // minimum interval to avoid noise
         const instantRate = deltaBytes / deltaSec;
-        // EMA with alpha ~ 0.3 (responds over ~3-4 samples)
         mpvBitrateEma = mpvBitrateEma === 0 ? instantRate : mpvBitrateEma * 0.7 + instantRate * 0.3;
       }
     }
@@ -1903,9 +1914,9 @@
               {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
               <span class="player-codec-mode">native mpv</span>
             </span>
-            {#if mpvRuntime.demuxerViaNetwork && mpvRuntime.active && !mpvRuntime.eof}
+            {#if mpvRuntime.active && !mpvRuntime.eof}
               <span class="player-bitrate" title="Current download bitrate">
-                {formatBitrate(getMpvBitrate())}
+                {bitrateText}
               </span>
             {/if}
           {:else if playerCodecInfo}
@@ -1996,7 +2007,7 @@
                 {/if}
               </button>
               <span class="mpv-bitrate" title="Current download bitrate">
-                {formatBitrate(getMpvBitrate())}
+                {bitrateText}
               </span>
               <button class="mpv-btn" on:click={mpvRestart} title="Restart from the beginning">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
