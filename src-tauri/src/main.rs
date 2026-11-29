@@ -1,4 +1,5 @@
 mod api_types;
+mod catalog;
 mod embed;
 mod mpv;
 
@@ -28,7 +29,7 @@ struct TranscodeServer {
 
 /// Normalize a user-entered server URL: trim spaces, add a scheme when missing,
 /// drop trailing slashes and make sure it is a valid http(s) URL.
-fn normalize_base_url(raw: &str) -> Result<String> {
+pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Server URL is empty. Enter something like http://example.com:8080".to_string());
@@ -79,7 +80,7 @@ fn display_url(url: &str) -> String {
 
 /// Shared HTTP helper: sets browser headers, checks status, parses JSON.
 /// Retries a few times on rate-limit/transient proxy responses.
-async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
+pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
     let client = reqwest::Client::builder()
         .user_agent(BROWSER_UA)
         .timeout(std::time::Duration::from_secs(30))
@@ -148,7 +149,7 @@ async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
     Err(last_error)
 }
 
-fn api_url(config: &ServerConfig, action: &str) -> Result<String> {
+pub(crate) fn api_url(config: &ServerConfig, action: &str) -> Result<String> {
     let base = normalize_base_url(&config.url)?;
     let username = config.username.trim();
     if username.is_empty() || config.password.is_empty() {
@@ -195,6 +196,23 @@ async fn load_server_config(app: tauri::AppHandle) -> Result<Option<ServerConfig
     } else {
         Ok(None)
     }
+}
+
+/// Refresh the full catalog once per day and return the added/dropped diff.
+/// `force` re-fetches even when today's refresh already succeeded.
+#[command]
+async fn refresh_catalog(
+    config: ServerConfig,
+    force: bool,
+    app: tauri::AppHandle,
+) -> Result<catalog::DataDiffReport> {
+    catalog::refresh_catalog(&config, &app, force).await
+}
+
+/// Persisted diff reports and snapshot totals for the Data Changes view.
+#[command]
+async fn load_catalog_data(app: tauri::AppHandle) -> Result<catalog::CatalogView> {
+    catalog::load_catalog_data(&app)
 }
 
 #[command]
@@ -779,10 +797,31 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(Mutex::new(None::<TranscodeServer>)))
         .manage(mpv::MpvState::default())
+        .manage(catalog::RefreshLock(tokio::sync::Mutex::new(())))
+        .setup(|app| {
+            // Check hourly; the backend itself only fetches once per UTC day.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+                loop {
+                    ticker.tick().await;
+                    let config = match load_server_config(handle.clone()).await {
+                        Ok(Some(config)) => config,
+                        _ => continue,
+                    };
+                    if let Err(e) = catalog::refresh_catalog(&config, &handle, false).await {
+                        eprintln!("[catalog] scheduled refresh failed: {e}");
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_version,
             save_server_config,
             load_server_config,
+            refresh_catalog,
+            load_catalog_data,
             load_favorites,
             save_favorites,
             load_channel_list,

@@ -2,7 +2,7 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import Hls from 'hls.js';
   import { invoke } from '@tauri-apps/api/core';
-  import type { UnlistenFn } from '@tauri-apps/api/event';
+  import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import {
     emptyMpvState,
     listenMpvEvents,
@@ -120,6 +120,46 @@
     audio_sample_rate: number;
   }
 
+  // Daily catalog snapshot / diff types (mirror src-tauri/src/catalog.rs)
+  interface CatalogCounts {
+    channels: number;
+    movies: number;
+    series: number;
+  }
+
+  interface CatalogDiffItem {
+    id: number;
+    name: string;
+    category: string;
+    provider_date: string;
+    detected_at: string;
+  }
+
+  interface KindDiff {
+    added: CatalogDiffItem[];
+    dropped: CatalogDiffItem[];
+  }
+
+  interface DataDiffReport {
+    date: string;
+    previous_date: string;
+    checked_at: string;
+    baseline: boolean;
+    totals: CatalogCounts;
+    channels: KindDiff;
+    movies: KindDiff;
+    series: KindDiff;
+  }
+
+  interface CatalogView {
+    reports: DataDiffReport[];
+    last_refresh: string;
+    totals: CatalogCounts;
+    total_changes: number;
+  }
+
+  type DataDiffTab = 'channels' | 'movies' | 'series';
+
   type PlaybackMode = 'native' | 'remux' | 'transcode';
 
   interface PlaybackDecision {
@@ -138,8 +178,24 @@
   let configError = '';
   
   type ChannelListView = 'recent';
-  let activeView: 'live' | 'vod' | 'series' | 'categories' | 'favorites' | ChannelListView | 'search' = 'categories';
+  let activeView: 'live' | 'vod' | 'series' | 'categories' | 'favorites' | 'dataDiff' | ChannelListView | 'search' = 'categories';
   let activeCategory: 'live' | 'vod' | 'series' = 'live';
+
+  // Daily catalog diff state. Reports are owned by the backend; the UI only
+  // loads/displays them and asks the backend to refresh when needed.
+  let catalogData: CatalogView = {
+    reports: [],
+    last_refresh: '',
+    totals: { channels: 0, movies: 0, series: 0 },
+    total_changes: 0
+  };
+  let dataDiffTab: DataDiffTab = 'channels';
+  let selectedReportDate = '';
+  let catalogLoading = false;
+  let catalogRefreshing = false;
+  let catalogError = '';
+  let catalogTimer: ReturnType<typeof setInterval> | null = null;
+  let catalogUnlisten: UnlistenFn | null = null;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -256,6 +312,13 @@
     } catch (e) {
       console.warn('[mpv] could not subscribe to mpv events', e);
     }
+    try {
+      catalogUnlisten = await listen('catalog-refreshed', () => {
+        void loadCatalogData();
+      });
+    } catch (e) {
+      console.warn('[catalog] could not subscribe to refresh events', e);
+    }
     window.addEventListener('resize', handlePlayerResize);
     window.addEventListener('keydown', handleGlobalKeydown);
 
@@ -282,6 +345,9 @@
         await loadAllCategories();
         // Load all live channels in background for global search
         loadAllLiveStreams();
+        // Load persisted diffs first, then refresh once if today's check is missing.
+        await loadCatalogData();
+        void refreshCatalogData(false);
       } else {
         openConfigModal();
       }
@@ -289,12 +355,18 @@
       console.error('Failed to load config:', e);
       openConfigModal();
     }
+    // Hourly wake-up; the backend decides whether a new daily fetch is due.
+    catalogTimer = setInterval(() => {
+      if (serverConfig) void refreshCatalogData(false);
+    }, 60 * 60 * 1000);
   });
 
   onDestroy(() => {
     window.removeEventListener('resize', handlePlayerResize);
     window.removeEventListener('keydown', handleGlobalKeydown);
     mpvUnlisten?.();
+    catalogUnlisten?.();
+    if (catalogTimer) clearInterval(catalogTimer);
     void mpvStop().catch(() => {});
     void embedHide().catch(() => {});
   });
@@ -313,6 +385,36 @@
       error = 'Failed to load categories: ' + String(e);
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadCatalogData() {
+    catalogLoading = true;
+    try {
+      catalogData = await invoke<CatalogView>('load_catalog_data');
+      if (!catalogData.reports.some(r => r.date === selectedReportDate)) {
+        selectedReportDate = catalogData.reports[0]?.date ?? '';
+      }
+      catalogError = '';
+    } catch (e) {
+      catalogError = 'Failed to load data changes: ' + String(e);
+    } finally {
+      catalogLoading = false;
+    }
+  }
+
+  async function refreshCatalogData(force: boolean) {
+    if (!serverConfig || catalogRefreshing) return;
+    catalogRefreshing = true;
+    catalogError = '';
+    try {
+      await invoke('refresh_catalog', { config: serverConfig, force });
+      selectedReportDate = '';
+      await loadCatalogData();
+    } catch (e) {
+      catalogError = 'Failed to refresh catalog: ' + String(e);
+    } finally {
+      catalogRefreshing = false;
     }
   }
 
@@ -359,6 +461,9 @@
       showConfigModal = false;
       await loadAllCategories();
       loadAllLiveStreams();
+      // New server: establish a fresh baseline instead of reusing old diffs.
+      await loadCatalogData();
+      void refreshCatalogData(true);
     } catch (e) {
       configError = 'Failed to save config: ' + String(e);
     }
@@ -467,6 +572,15 @@
     ? activeChannelList.filter(f => f.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
     : activeChannelList;
   $: channelListLabel = isChannelListView(activeView) ? channelListLabels[activeView] : '';
+
+  const EMPTY_KIND_DIFF: KindDiff = { added: [], dropped: [] };
+  $: activeReport = catalogData.reports.find(r => r.date === selectedReportDate)
+    ?? catalogData.reports[0]
+    ?? null;
+  $: activeKindDiff = activeReport
+    ? activeReport[dataDiffTab]
+    : EMPTY_KIND_DIFF;
+  $: totalChanges = catalogData.total_changes;
 
   // Movies and series search across every category. These are explicit
   // reactive statements because Svelte cannot track searchQuery read inside
@@ -1498,7 +1612,40 @@
             <span class="favorite-count">{favorites.length}</span>
           {/if}
         </button>
-        <div class="nav-section-title" style="margin-top:20px;">Channel Lists</div>
+      </div>
+
+      <div class="nav-section diff-section">
+        <div class="nav-section-title">Insights</div>
+        <button
+          class="diff-nav-btn"
+          class:active={activeView === 'dataDiff'}
+          on:click={() => switchView('dataDiff')}
+          title="Daily changes in channels, movies and series"
+        >
+          <span class="diff-nav-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"></path>
+              <polyline points="21 3 21 8 16 8"></polyline>
+              <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"></path>
+              <polyline points="3 21 3 16 8 16"></polyline>
+            </svg>
+          </span>
+          <span class="diff-nav-text">
+            <span class="diff-nav-label">Data Changes</span>
+            <span class="diff-nav-sub">
+              {catalogRefreshing ? 'Checking now...' : catalogData.last_refresh ? `Checked ${catalogData.last_refresh}` : 'Daily catalog diff'}
+            </span>
+          </span>
+          {#if totalChanges > 0}
+            <span class="diff-nav-count">{totalChanges}</span>
+          {:else if catalogRefreshing}
+            <span class="diff-nav-spinner"></span>
+          {/if}
+        </button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-section-title" style="margin-top:0;">Channel Lists</div>
         {#each channelListNames as listName}
           <button
             class="nav-item"
@@ -1553,6 +1700,8 @@
           {seriesSearchActive ? 'All Series' : (selectedSeries ? selectedSeries.name : 'Series')}
         {:else if activeView === 'favorites'}
           Favorite Channels
+        {:else if activeView === 'dataDiff'}
+          Data Changes
         {:else if isChannelListView(activeView)}
           {channelListLabel} Channels
         {:else if activeView === 'search'}
@@ -1560,6 +1709,7 @@
         {/if}
       </h2>
       <div class="content-actions">
+        {#if activeView !== 'dataDiff'}
         <div class="search-container">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"></circle>
@@ -1583,6 +1733,7 @@
             </button>
           {/if}
         </div>
+        {/if}
       </div>
     </header>
     
@@ -1663,6 +1814,150 @@
             <p>No channels found for "{searchQuery}"</p>
           </div>
         {/if}
+      {:else if activeView === 'dataDiff'}
+        <div class="diff-view">
+          <div class="diff-toolbar">
+            <div class="diff-toolbar-info">
+              <span class="diff-status-dot" class:busy={catalogRefreshing}></span>
+              <div>
+                <strong>
+                  {catalogRefreshing
+                    ? 'Refreshing catalog...'
+                    : catalogData.last_refresh
+                      ? `Last check: ${catalogData.last_refresh}`
+                      : 'No catalog check yet'}
+                </strong>
+                <small>
+                  {#if activeReport && !activeReport.baseline}
+                    Compared with {activeReport.previous_date || 'previous snapshot'} · checked {activeReport.checked_at} UTC
+                  {:else if activeReport}
+                    Baseline created {activeReport.date} · changes appear after the next daily check
+                  {:else}
+                    The first check creates a baseline; later checks show what changed
+                  {/if}
+                </small>
+              </div>
+            </div>
+            <button
+              class="btn btn-secondary diff-refresh-btn"
+              disabled={catalogRefreshing || !serverConfig}
+              on:click={() => refreshCatalogData(true)}
+            >
+              {catalogRefreshing ? 'Checking...' : 'Refresh now'}
+            </button>
+          </div>
+
+          {#if catalogError}
+            <div class="diff-error">{catalogError}</div>
+          {/if}
+
+          {#if catalogLoading && !catalogData.reports.length}
+            <div class="loading-spinner">
+              <div class="spinner"></div>
+            </div>
+          {:else if !catalogData.reports.length}
+            <div class="empty-state">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"></path>
+                <polyline points="21 3 21 8 16 8"></polyline>
+                <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"></path>
+                <polyline points="3 21 3 16 8 16"></polyline>
+              </svg>
+              <p>No catalog checks yet</p>
+              <p style="font-size:0.85rem;color:var(--text-secondary);">
+                Data is checked automatically once a day, on launch and while the app is open.
+              </p>
+              {#if serverConfig && !catalogRefreshing}
+                <button class="btn btn-primary" on:click={() => refreshCatalogData(true)}>Check now</button>
+              {/if}
+            </div>
+          {:else}
+            <div class="diff-tabs" role="tablist" aria-label="Catalog type">
+              <button class:active={dataDiffTab === 'channels'} on:click={() => dataDiffTab = 'channels'}>
+                Channels <span>{catalogData.reports[0].totals.channels}</span>
+              </button>
+              <button class:active={dataDiffTab === 'movies'} on:click={() => dataDiffTab = 'movies'}>
+                Movies <span>{catalogData.reports[0].totals.movies}</span>
+              </button>
+              <button class:active={dataDiffTab === 'series'} on:click={() => dataDiffTab = 'series'}>
+                Series <span>{catalogData.reports[0].totals.series}</span>
+              </button>
+            </div>
+
+            <div class="diff-date-row">
+              <span class="diff-date-label">Check dates</span>
+              <div class="diff-date-chips">
+                {#each catalogData.reports as report}
+                  <button
+                    class="diff-date-chip"
+                    class:active={activeReport?.date === report.date}
+                    on:click={() => selectedReportDate = report.date}
+                  >
+                    {report.date}{#if report.baseline} · baseline{/if}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            {#if activeReport?.baseline}
+              <div class="diff-note">
+                This is the first snapshot for the current server ({activeReport.date}). Nothing is
+                reported as changed yet; the next daily check will compare against it.
+              </div>
+            {/if}
+
+            <div class="diff-columns">
+              <section class="diff-column added">
+                <h3>
+                  <span class="diff-marker plus">+</span>
+                  Added ({activeKindDiff.added.length})
+                </h3>
+                {#if activeKindDiff.added.length}
+                  <div class="diff-items">
+                    {#each activeKindDiff.added as item (item.id)}
+                      <div class="diff-item">
+                        <div class="diff-item-name">{item.name}</div>
+                        <div class="diff-item-meta">
+                          <span>{item.category || 'Uncategorized'}</span>
+                          {#if item.provider_date}
+                            <span>Provider date: {item.provider_date}</span>
+                          {/if}
+                          <span>Detected: {item.detected_at}</span>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <p class="diff-empty">No additions in this check.</p>
+                {/if}
+              </section>
+              <section class="diff-column dropped">
+                <h3>
+                  <span class="diff-marker minus">−</span>
+                  Dropped ({activeKindDiff.dropped.length})
+                </h3>
+                {#if activeKindDiff.dropped.length}
+                  <div class="diff-items">
+                    {#each activeKindDiff.dropped as item (item.id)}
+                      <div class="diff-item">
+                        <div class="diff-item-name">{item.name}</div>
+                        <div class="diff-item-meta">
+                          <span>{item.category || 'Uncategorized'}</span>
+                          {#if item.provider_date}
+                            <span>Provider date: {item.provider_date}</span>
+                          {/if}
+                          <span>Detected: {item.detected_at}</span>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                {:else}
+                  <p class="diff-empty">No removals in this check.</p>
+                {/if}
+              </section>
+            </div>
+          {/if}
+        </div>
       {:else if activeView === 'categories'}
         <div class="category-grid">
           {#each (activeCategory === 'live' ? getFilteredCategories(liveCategories) : 
