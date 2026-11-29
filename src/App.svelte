@@ -1320,13 +1320,20 @@
     const enabled = !mpvRuntime.fullscreen;
     try {
       if (playerEngine === 'mpv' && mpvRuntime.active) {
-        // With --wid, mpv cannot go fullscreen itself — drive the embedded
-        // X11 window directly instead.
+        // Set the Tauri window fullscreen; the modal expands via CSS and the
+        // resize observer repositions the embedded X11 window to fill it.
         await embedFullscreen(enabled);
       } else {
         await mpvCommand(['set_property', 'fullscreen', enabled]);
       }
       mpvRuntime = { ...mpvRuntime, fullscreen: enabled };
+      // After the CSS transition, reposition the embedded window to the new
+      // (full-screen) stage size.
+      await tick();
+      requestAnimationFrame(() => {
+        const rect = getEmbedRect();
+        if (rect) void embedReposition(rect).catch(() => {});
+      });
     } catch (e) {
       mpvError = String(e);
     }
@@ -2006,10 +2013,11 @@
     class="player-modal-overlay"
     class:cursor-hidden={playerCursorHidden}
     class:engine-mpv={playerEngine === 'mpv'}
+    class:fullscreen={mpvRuntime.fullscreen}
     on:mousemove={revealPlayerCursor}
     on:click={closePlayer}
   >
-    <div class="player-modal" class:engine-mpv={playerEngine === 'mpv'} on:click|stopPropagation>
+    <div class="player-modal" class:engine-mpv={playerEngine === 'mpv'} class:fullscreen={mpvRuntime.fullscreen} on:click|stopPropagation>
       <div class="player-header">
         <div class="player-heading">
           <h3 class="player-title">{playerTitle}</h3>

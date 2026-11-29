@@ -26,8 +26,6 @@ struct EmbeddedWindow {
     window: u32,
     #[cfg(target_os = "linux")]
     parent: u32,
-    #[cfg(target_os = "linux")]
-    fullscreen: bool,
     rect: EmbedRect,
 }
 
@@ -96,7 +94,6 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
             connection: conn,
             window: wid,
             parent,
-            fullscreen: false,
             rect,
         });
     } else if let Some(existing) = guard.as_mut() {
@@ -131,10 +128,6 @@ pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
 
     let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
     if let Some(existing) = guard.as_mut() {
-        // Don't move the window while it's in fullscreen mode.
-        if existing.fullscreen {
-            return Ok(());
-        }
         existing
             .connection
             .configure_window(
@@ -153,68 +146,17 @@ pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
     Ok(())
 }
 
-/// Toggle fullscreen. mpv's own `fullscreen` property has no effect with
-/// `--wid`, so we make the Tauri window fullscreen and resize the embedded
-/// X11 child window to cover the whole screen.
+/// Toggle fullscreen on the Tauri window. The frontend expands the player
+/// modal to fill the screen, and the resize observer repositions the embedded
+/// X11 window to match the enlarged video stage.
 #[cfg(target_os = "linux")]
 #[tauri::command]
 pub fn embed_fullscreen(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     use tauri::Manager;
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::*;
-
-    // Drive the Tauri window itself into fullscreen so the whole app covers
-    // the screen and the embedded X window can be enlarged to match.
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
     main.set_fullscreen(enabled).map_err(|e| e.to_string())?;
-
-    let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
-    let Some(existing) = guard.as_mut() else {
-        return Ok(());
-    };
-    if existing.fullscreen == enabled {
-        return Ok(());
-    }
-
-    let (window, connection) = (existing.window, &existing.connection);
-    if enabled {
-        let screen = connection
-            .setup()
-            .roots
-            .first()
-            .ok_or_else(|| "no X11 screen".to_string())?;
-        let width = screen.width_in_pixels as u32;
-        let height = screen.height_in_pixels as u32;
-        connection
-            .configure_window(
-                window,
-                &ConfigureWindowAux::new()
-                    .x(0)
-                    .y(0)
-                    .width(width)
-                    .height(height)
-                    .stack_mode(StackMode::ABOVE),
-            )
-            .map_err(|e| e.to_string())?;
-        existing.fullscreen = true;
-    } else {
-        let rect = existing.rect;
-        connection
-            .configure_window(
-                window,
-                &ConfigureWindowAux::new()
-                    .x(rect.x as i32)
-                    .y(rect.y as i32)
-                    .width(rect.width)
-                    .height(rect.height)
-                    .stack_mode(StackMode::ABOVE),
-            )
-            .map_err(|e| e.to_string())?;
-        existing.fullscreen = false;
-    }
-    connection.flush().map_err(|e| e.to_string())?;
     Ok(())
 }
 

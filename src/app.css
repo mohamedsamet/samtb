@@ -685,6 +685,21 @@ body {
   display: none;
 }
 
+/* Fullscreen: modal fills the window so the embedded video covers the screen */
+.player-modal.engine-mpv.fullscreen {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  border: none;
+}
+
+.player-modal-overlay.engine-mpv.fullscreen {
+  padding: 0;
+  background-color: #000;
+}
+
 .player-header {
   display: flex;
   align-items: center;
