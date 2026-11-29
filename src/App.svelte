@@ -1027,6 +1027,36 @@
       mpvError = '';
       playerStatus = '';
       isPlaying = true;
+      // Fallback: actively query resolution in case property-change events were missed
+      void (async () => {
+        try {
+          const [w, h, dw, dh] = await Promise.all([
+            mpvGetProperty('width').catch(() => 0),
+            mpvGetProperty('height').catch(() => 0),
+            mpvGetProperty('dwidth').catch(() => 0),
+            mpvGetProperty('dheight').catch(() => 0),
+          ]);
+          const width = Number(w || dw || 0);
+          const height = Number(h || dh || 0);
+          console.warn('[mpv-debug] file-loaded probe', { w, h, dw, dh, width, height });
+          if (height > 0) {
+            mpvRuntime = reduceMpvEvent(mpvRuntime, {
+              event: 'property-change',
+              name: 'height',
+              data: height,
+            });
+            if (width > 0) {
+              mpvRuntime = reduceMpvEvent(mpvRuntime, {
+                event: 'property-change',
+                name: 'width',
+                data: width,
+              });
+            }
+          }
+        } catch (e) {
+          console.warn('[mpv-debug] file-loaded probe failed', e);
+        }
+      })();
     } else if (event.event === 'mpv-exited') {
       mpvStarting = false;
       isPlaying = false;
