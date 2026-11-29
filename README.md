@@ -41,32 +41,67 @@ npm run dev
 cargo tauri dev
 ```
 
-## Production Build
+## Production Build / Release
 
-**Critical:** The `custom-protocol` feature **must** be enabled for release builds, otherwise the app will try to connect to `http://localhost:1420` and fail.
+Tauri release builds **must** include the `custom-protocol` feature. Without it, the app tries to load the dev server at `http://localhost:1420` instead of the embedded frontend.
+
+### Release steps
 
 ```bash
-# 1. Build frontend (Node 22)
+# From the repository root
+
+# 1. Use a compatible Node version (Vite 6 requires Node >= 18)
 export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$PATH"
+node -v
+npm -v
+
+# 2. Install dependencies (clean install recommended for releases)
+npm ci
+
+# 3. Build the frontend assets into dist/
 npm run build
 
-# 2. Build Tauri binary with embedded assets
+# 4. Build the release binary with embedded frontend assets
 cd src-tauri
 cargo build --release --features custom-protocol
 ```
 
-Output binary: `src-tauri/target/release/iptv-app`
+### Output artifacts
 
-### Verify the Release Binary
+| Artifact | Path |
+|----------|------|
+| Release binary | `src-tauri/target/release/iptv-app` |
+| Frontend bundle | `dist/` |
+
+### Alternative: Tauri bundler
+
+To build the release binary and platform bundles through the Tauri CLI:
 
 ```bash
-# 1. No connection to port 1420
-strace -f -e trace=connect ./src-tauri/target/release/iptv-app 2>&1 | grep -c "htons(1420)"
-# Must output: 0
+# From the repository root
+export PATH="$HOME/.nvm/versions/node/v22.23.5/bin:$PATH"
+npm run tauri -- build --features custom-protocol
+```
 
-# 2. Embedded assets present
-strings ./src-tauri/target/release/iptv-app | grep -oE "index-[A-Za-z0-9_-]+\.(js|css)"
-# Must show: index-<hash>.js and index-<hash>.css
+This uses the `beforeBuildCommand` from `src-tauri/tauri.conf.json` (`npm run build`) and produces bundle artifacts under `src-tauri/target/release/bundle/`.
+
+### Verify the release binary
+
+Run these checks before publishing or installing the binary:
+
+```bash
+# From the repository root
+
+# 1. No connection to the Vite dev server (port 1420)
+strace -f -e trace=connect ./src-tauri/target/release/iptv-app 2>&1 | grep -c "htons(1420)"
+# Expected: 0
+
+# 2. Embedded frontend assets are present in the binary
+strings ./src-tauri/target/release/iptv-app | grep -oE "index-[A-Za-z0-9_-]+\.(js|css)" | sort -u
+# Expected: index-<hash>.js and index-<hash>.css
+
+# 3. Smoke test launch
+./src-tauri/target/release/iptv-app
 ```
 
 ## Desktop Installation
