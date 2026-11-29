@@ -219,8 +219,9 @@ function reduceProperty(
     case 'video-params': {
       const params = (data ?? {}) as Record<string, unknown>;
       console.debug('[mpv] video-params received:', params);
-      const height = asNumber(params.h);
-      const width = asNumber(params.w);
+      // mpv video-params uses 'w'/'h' for encoded size, 'dw'/'dh' for display size
+      const width = asNumber(params.w ?? params.dw);
+      const height = asNumber(params.h ?? params.dh);
       console.debug('[mpv] video-params parsed:', { width, height, raw: params });
       const resolution = height >= 3840 ? '4k' : height >= 2160 ? 'sqhd' : height >= 1441 ? 'fhd' : height >= 769 ? 'hd' : 'sd';
       return {
