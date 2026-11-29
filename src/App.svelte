@@ -906,10 +906,10 @@
   }
 
   function getResolution(height: number) {
-    if (height >= 3840) return '4k';
-    if (height >= 2160) return 'sqhd';
-    if (height >= 1441) return 'fhd';
-    if (height >= 769) return 'hd';
+    if (height >= 2160) return '4k';
+    if (height >= 1440) return 'sqhd';
+    if (height >= 1080) return 'fhd';
+    if (height >= 720) return 'hd';
     return 'sd';
   }
 
@@ -2572,10 +2572,6 @@
             </span>
             <span class="player-badge player-badge-resolution player-badge-{mpvRuntime.resolution}">
               {getResolutionLabel(mpvRuntime.resolution)}
-            </span>
-            <!-- DEBUG: show raw values -->
-            <span class="player-badge player-badge-debug">
-              vh:{mpvRuntime.videoHeight} res:{mpvRuntime.resolution}
             </span>
             <span class="player-bitrate" title="Current download bitrate">
               <span class="bitrate-label">BITRATE</span>

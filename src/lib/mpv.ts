@@ -218,12 +218,12 @@ function reduceProperty(
       return { ...state, videoCodec: asString(data) };
     case 'video-params': {
       const params = (data ?? {}) as Record<string, unknown>;
-      console.debug('[mpv] video-params received:', params);
       // mpv video-params uses 'w'/'h' for encoded size, 'dw'/'dh' for display size
       const width = asNumber(params.w ?? params.dw);
       const height = asNumber(params.h ?? params.dh);
-      console.debug('[mpv] video-params parsed:', { width, height, raw: params });
-      const resolution = height >= 3840 ? '4k' : height >= 2160 ? 'sqhd' : height >= 1441 ? 'fhd' : height >= 769 ? 'hd' : 'sd';
+      // Standard resolution thresholds:
+      // SD: < 720, HD: 720-1079 (720p), FHD: 1080-1439 (1080p), 1.5K: 1440-2159 (1440p), 4K: >= 2160 (2160p)
+      const resolution = height >= 2160 ? '4k' : height >= 1440 ? 'sqhd' : height >= 1080 ? 'fhd' : height >= 720 ? 'hd' : 'sd';
       return {
         ...state,
         videoWidth: width,
