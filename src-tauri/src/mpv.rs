@@ -638,6 +638,8 @@ fn spawn_event_reader(app: AppHandle, socket: PathBuf, generation: u64) {
             "audio-params",
             "paused-for-cache",
             "demuxer-cache-time",
+            "demuxer-cache-state",
+            "demuxer-via-network",
             "path",
             "core-idle",
         ];

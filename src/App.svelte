@@ -740,6 +740,7 @@
 
   function handleMpvEvent(event: MpvEvent) {
     mpvRuntime = reduceMpvEvent(mpvRuntime, event);
+    updateMpvBitrate();
     if (event.event === 'file-loaded') {
       mpvStarting = false;
       mpvError = '';
@@ -805,6 +806,9 @@
       // mpv was not running: nothing to do.
     }
     mpvRuntime = emptyMpvState();
+    mpvBitrateEma = 0;
+    lastCacheBytes = 0;
+    lastCacheTime = 0;
     mpvStarting = false;
   }
 
@@ -1094,6 +1098,42 @@
     return h > 0
       ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
       : `${m}:${String(s).padStart(2, '0')}`;
+  }
+
+  // Bitrate calculator state (exponential moving average)
+  let mpvBitrateEma = 0;
+  let lastCacheBytes = 0;
+  let lastCacheTime = 0;
+
+  function getMpvBitrate(): number {
+    return mpvBitrateEma;
+  }
+
+  function formatBitrate(bytesPerSec: number): string {
+    if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+    const kb = bytesPerSec / 1024;
+    if (kb < 1) return `${bytesPerSec.toFixed(0)} B/s`;
+    if (kb < 1024) return `${kb.toFixed(0)} kB/s`;
+    return `${(kb / 1024).toFixed(1)} MB/s`;
+  }
+
+  function updateMpvBitrate() {
+    const state = mpvRuntime.demuxerCacheState as Record<string, unknown> | null;
+    if (!state || !mpvRuntime.demuxerViaNetwork) return;
+    const fwBytes = state['fw-bytes'];
+    if (typeof fwBytes !== 'number' || !Number.isFinite(fwBytes)) return;
+    const now = performance.now();
+    if (lastCacheTime > 0 && fwBytes > lastCacheBytes) {
+      const deltaBytes = fwBytes - lastCacheBytes;
+      const deltaSec = (now - lastCacheTime) / 1000;
+      if (deltaSec > 0.1) { // minimum interval to avoid noise
+        const instantRate = deltaBytes / deltaSec;
+        // EMA with alpha ~ 0.3 (responds over ~3-4 samples)
+        mpvBitrateEma = mpvBitrateEma === 0 ? instantRate : mpvBitrateEma * 0.7 + instantRate * 0.3;
+      }
+    }
+    lastCacheBytes = fwBytes;
+    lastCacheTime = now;
   }
   
   function handleTimeUpdate() {
@@ -1863,6 +1903,11 @@
               {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
               <span class="player-codec-mode">native mpv</span>
             </span>
+            {#if mpvRuntime.demuxerViaNetwork && mpvRuntime.active && !mpvRuntime.eof}
+              <span class="player-bitrate" title="Current download bitrate">
+                {formatBitrate(getMpvBitrate())}
+              </span>
+            {/if}
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
@@ -1950,6 +1995,9 @@
                   <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>
                 {/if}
               </button>
+              <span class="mpv-bitrate" title="Current download bitrate">
+                {formatBitrate(getMpvBitrate())}
+              </span>
               <button class="mpv-btn" on:click={mpvRestart} title="Restart from the beginning">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M3 12a9 9 0 1 0 3-6.7"></path>

@@ -52,6 +52,8 @@ export interface MpvRuntimeState {
   audioCodec: string;
   audioChannels: number;
   demuxerCacheTime: number;
+  demuxerCacheState: unknown;
+  demuxerViaNetwork: boolean;
   path: string;
 }
 
@@ -77,6 +79,8 @@ export function emptyMpvState(): MpvRuntimeState {
     audioCodec: '',
     audioChannels: 0,
     demuxerCacheTime: 0,
+    demuxerCacheState: null,
+    demuxerViaNetwork: false,
     path: '',
   };
 }
@@ -204,6 +208,10 @@ function reduceProperty(
       return { ...state, pausedForCache: asBoolean(data) };
     case 'demuxer-cache-time':
       return { ...state, demuxerCacheTime: asNumber(data) };
+    case 'demuxer-cache-state':
+      return { ...state, demuxerCacheState: data };
+    case 'demuxer-via-network':
+      return { ...state, demuxerViaNetwork: asBoolean(data) };
     case 'path':
       return { ...state, path: asString(data) };
     default:
