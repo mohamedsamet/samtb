@@ -645,6 +645,10 @@ fn spawn_event_reader(app: AppHandle, socket: PathBuf, generation: u64) {
             "media-title",
             "video-format",
             "video-params",
+            "width",
+            "height",
+            "dwidth",
+            "dheight",
             "audio-codec-name",
             "audio-params",
             "paused-for-cache",
@@ -698,6 +702,13 @@ fn spawn_event_reader(app: AppHandle, socket: PathBuf, generation: u64) {
                     continue;
                 }
                 last_time_emit = Instant::now();
+            }
+
+            if value.get("event").and_then(|v| v.as_str()) == Some("property-change") {
+                let name = value.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if name == "video-params" || name == "video-format" || name == "media-title" {
+                    eprintln!("[mpv] prop {}: {}", name, value);
+                }
             }
 
             if let Some(object) = value.as_object_mut() {

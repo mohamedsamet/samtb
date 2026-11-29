@@ -55,7 +55,7 @@ export interface MpvRuntimeState {
   demuxerCacheState: unknown;
   demuxerViaNetwork: boolean;
   path: string;
-  resolution: 'SD' | 'HD' | 'FHD' | '1.5K' | '4K';
+  resolution: 'sd' | 'hd' | 'fhd' | 'sqhd' | '4k';
 }
 
 export function emptyMpvState(): MpvRuntimeState {
@@ -83,7 +83,7 @@ export function emptyMpvState(): MpvRuntimeState {
     demuxerCacheState: null,
     demuxerViaNetwork: false,
     path: '',
-    resolution: 'SD',
+    resolution: 'sd',
   };
 }
 
@@ -218,13 +218,35 @@ function reduceProperty(
       return { ...state, videoCodec: asString(data) };
     case 'video-params': {
       const params = (data ?? {}) as Record<string, unknown>;
-      const height = asNumber(params.h);
+      // mpv video-params uses 'w'/'h' for encoded size, 'dw'/'dh' for display size
+      const width = asNumber(params.w ?? params.dw);
+      const height = asNumber(params.h ?? params.dh);
+      // Ignore empty/zero updates - mpv can emit null/zeroed video-params during transitions
+      if (height <= 0) {
+        return state;
+      }
+      // Standard resolution thresholds:
+      // SD: < 720, HD: 720-1079 (720p), FHD: 1080-1439 (1080p), 1.5K: 1440-2159 (1440p), 4K: >= 2160 (2160p)
+      const resolution = height >= 2160 ? '4k' : height >= 1440 ? 'sqhd' : height >= 1080 ? 'fhd' : height >= 720 ? 'hd' : 'sd';
       return {
         ...state,
-        videoWidth: asNumber(params.w),
+        videoWidth: width,
         videoHeight: height,
-        resolution: height >= 3840 ? '4K' : height >= 2160 ? '1.5K' : height >= 1441 ? 'FHD' : height >= 769 ? 'HD' : 'SD',
+        resolution,
       };
+    }
+    case 'width':
+    case 'dwidth': {
+      const w = asNumber(data);
+      if (w <= 0) return state;
+      return { ...state, videoWidth: w };
+    }
+    case 'height':
+    case 'dheight': {
+      const h = asNumber(data);
+      if (h <= 0) return state;
+      const resolution = h >= 2160 ? '4k' : h >= 1440 ? 'sqhd' : h >= 1080 ? 'fhd' : h >= 720 ? 'hd' : 'sd';
+      return { ...state, videoHeight: h, resolution };
     }
     case 'audio-codec-name':
       return { ...state, audioCodec: asString(data) };

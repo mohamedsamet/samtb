@@ -360,6 +360,10 @@
   let mpvRuntime: MpvRuntimeState = emptyMpvState();
   let mpvError = '';
   let mpvStarting = false;
+  let mpvDebug = '';
+  let mpvEventCount = 0;
+  let mpvDebugLog: string[] = [];
+  let mpvListenerOk = false;
   let mpvUnlisten: UnlistenFn | null = null;
   
   // Load saved config and favorites on mount
@@ -388,8 +392,11 @@
     console.info('[player] engine:', playerEngine, '| mpv available:', mpvInfo.available, '| saved:', savedEngine);
     try {
       mpvUnlisten = await listenMpvEvents(handleMpvEvent);
+      mpvListenerOk = true;
+      mpvDebug = 'listener:ok';
     } catch (e) {
       console.warn('[mpv] could not subscribe to mpv events', e);
+      mpvDebug = 'listener:err:' + String(e);
     }
     try {
       catalogUnlisten = await listen('catalog-refreshed', () => {
@@ -906,10 +913,10 @@
   }
 
   function getResolution(height: number) {
-    if (height >= 3840) return '4k';
-    if (height >= 2160) return 'sqhd';
-    if (height >= 1441) return 'fhd';
-    if (height >= 769) return 'hd';
+    if (height >= 2160) return '4k';
+    if (height >= 1440) return 'sqhd';
+    if (height >= 1080) return 'fhd';
+    if (height >= 720) return 'hd';
     return 'sd';
   }
 
@@ -1016,13 +1023,55 @@
   }
 
   function handleMpvEvent(event: MpvEvent) {
+    mpvEventCount++;
+    const line = `#${mpvEventCount} ${event.event}${event.name ? ':' + event.name : ''}`;
+    mpvDebug = line;
+    mpvDebugLog = [...mpvDebugLog.slice(-15), line + (event.name === 'video-params' ? ` ${JSON.stringify(event.data)?.slice(0,60)}` : '')];
+    const before = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
     mpvRuntime = reduceMpvEvent(mpvRuntime, event);
+    if (event.event === 'property-change' && (event.name === 'video-params' || event.name === 'video-format' || event.name === 'width' || event.name === 'height' || event.name === 'dwidth' || event.name === 'dheight')) {
+      const after = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
+      mpvDebug = `#${mpvEventCount} ${event.name}: ${JSON.stringify(event.data)?.slice(0, 80)} | ${before.h}p/${before.r}->${after.h}p/${after.r}`;
+      console.warn('[mpv-debug]', event.name, event.data, 'before', before, 'after', after);
+    }
     updateMpvBitrate();
     if (event.event === 'file-loaded') {
       mpvStarting = false;
       mpvError = '';
       playerStatus = '';
       isPlaying = true;
+      // Fallback: actively query resolution in case property-change events were missed
+      void (async () => {
+        try {
+          const [w, h, dw, dh] = await Promise.all([
+            mpvGetProperty('width').catch(() => 0),
+            mpvGetProperty('height').catch(() => 0),
+            mpvGetProperty('dwidth').catch(() => 0),
+            mpvGetProperty('dheight').catch(() => 0),
+          ]);
+          const width = Number(w || dw || 0);
+          const height = Number(h || dh || 0);
+          console.warn('[mpv-debug] file-loaded probe', { w, h, dw, dh, width, height });
+          mpvDebug = `probe: ${JSON.stringify({ w, h, dw, dh })} -> ${height}p`;
+          if (height > 0) {
+            mpvRuntime = reduceMpvEvent(mpvRuntime, {
+              event: 'property-change',
+              name: 'height',
+              data: height,
+            });
+            if (width > 0) {
+              mpvRuntime = reduceMpvEvent(mpvRuntime, {
+                event: 'property-change',
+                name: 'width',
+                data: width,
+              });
+            }
+            mpvDebug = `probe: ${width}x${height} -> ${mpvRuntime.resolution}`;
+          }
+        } catch (e) {
+          console.warn('[mpv-debug] file-loaded probe failed', e);
+        }
+      })();
     } else if (event.event === 'mpv-exited') {
       mpvStarting = false;
       isPlaying = false;
@@ -2566,46 +2615,31 @@
             </button>
           {/if}
           {#if playerEngine === 'mpv'}
-            <div class="player-badge-group">
-              <!-- Stream Type Badge -->
-              <span class="player-badge player-badge-live">
-                LIVE TV
-              </span>
-              <span class="player-badge player-badge-resolution player-badge-{getResolution(mpvRuntime.videoHeight)}">
-                {getResolutionLabel(getResolution(mpvRuntime.videoHeight))}
-              </span>
-              <!-- Codec Badge -->
-              <span class="player-codec-badge badge-native" title={playbackReason}>
-                {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'H264'}
-                <span class="player-codec-mode">native mpv</span>
-              </span>
-            </div>
+            <span class="player-codec-badge">
+              {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'MPV'}
+              {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
+            </span>
+            <span class="player-badge player-badge-resolution player-badge-{mpvRuntime.resolution}">
+              {getResolutionLabel(mpvRuntime.resolution)}
+            </span>
             <span class="player-bitrate" title="Current download bitrate">
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
+            <span class="player-badge" style="font-size:10px;opacity:.8;" title={mpvDebugLog.join('\n')}>dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution} ev:{mpvEventCount} l:{mpvListenerOk ? 'ok' : 'no'}{mpvDebug ? ' | ' + mpvDebug.slice(0,35) : ''}</span>
           {:else if playerCodecInfo}
-            <div class="player-badge-group">
-              <!-- Stream Type Badge -->
-              <span class="player-badge player-badge-live">
-                LIVE TV
-              </span>
-              <span class="player-badge player-badge-resolution player-badge-{getResolution(playerCodecInfo.height)}">
-                {getResolutionLabel(getResolution(playerCodecInfo.height))}
-              </span>
-              <!-- Codec Badge -->
-              <span
-                class="player-codec-badge"
-                class:badge-remux={playbackMode === 'remux'}
-                class:badge-transcode={playbackMode === 'transcode'}
-                title={playbackReason}
-              >
-                {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
-                <span class="player-codec-mode">
-                  {playbackMode === 'native' ? 'direct' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
-                </span>
-              </span>
-            </div>
+            <span
+              class="player-codec-badge"
+              class:badge-remux={playbackMode === 'remux'}
+              class:badge-transcode={playbackMode === 'transcode'}
+              title={playbackReason}
+            >
+              {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
+              {#if playerCodecInfo.height > 0}{playerCodecInfo.height}p{/if}
+            </span>
+            <span class="player-badge player-badge-resolution player-badge-{getResolution(playerCodecInfo.height)}">
+              {getResolutionLabel(getResolution(playerCodecInfo.height))}
+            </span>
           {/if}
         </div>
         <div class="player-header-actions">
