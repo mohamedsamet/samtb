@@ -2570,8 +2570,8 @@
               {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'MPV'}
               {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
             </span>
-            <span class="player-badge player-badge-resolution player-badge-{getResolution(mpvRuntime.videoHeight)}">
-              {getResolutionLabel(getResolution(mpvRuntime.videoHeight))}
+            <span class="player-badge player-badge-resolution player-badge-{mpvRuntime.resolution}">
+              {getResolutionLabel(mpvRuntime.resolution)}
             </span>
             <span class="player-bitrate" title="Current download bitrate">
               <span class="bitrate-label">BITRATE</span>

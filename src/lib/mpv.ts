@@ -55,7 +55,7 @@ export interface MpvRuntimeState {
   demuxerCacheState: unknown;
   demuxerViaNetwork: boolean;
   path: string;
-  resolution: 'SD' | 'HD' | 'FHD' | '1.5K' | '4K';
+  resolution: 'sd' | 'hd' | 'fhd' | 'sqhd' | '4k';
 }
 
 export function emptyMpvState(): MpvRuntimeState {
@@ -83,7 +83,7 @@ export function emptyMpvState(): MpvRuntimeState {
     demuxerCacheState: null,
     demuxerViaNetwork: false,
     path: '',
-    resolution: 'SD',
+    resolution: 'sd',
   };
 }
 
@@ -219,11 +219,12 @@ function reduceProperty(
     case 'video-params': {
       const params = (data ?? {}) as Record<string, unknown>;
       const height = asNumber(params.h);
+      const resolution = height >= 3840 ? '4k' : height >= 2160 ? 'sqhd' : height >= 1441 ? 'fhd' : height >= 769 ? 'hd' : 'sd';
       return {
         ...state,
         videoWidth: asNumber(params.w),
         videoHeight: height,
-        resolution: height >= 3840 ? '4K' : height >= 2160 ? '1.5K' : height >= 1441 ? 'FHD' : height >= 769 ? 'HD' : 'SD',
+        resolution,
       };
     }
     case 'audio-codec-name':
