@@ -10,10 +10,14 @@
     mpvCommand,
     mpvStart,
     mpvStop,
+    embedPrepare,
+    embedReposition,
+    embedHide,
     reduceMpvEvent,
     type MpvAvailability,
     type MpvEvent,
     type MpvRuntimeState,
+    type EmbedRect,
   } from './lib/mpv';
   
   // Types
@@ -185,6 +189,8 @@
   let playerTitle = '';
   let playerError = '';
   let videoEl: HTMLVideoElement | null = null;
+  let playerContainerEl: HTMLDivElement | null = null;
+  let mpvStageEl: HTMLDivElement | null = null;
   let hlsInstance: Hls | null = null;
   let transcodeFallbackTried = false;
   let playerStatus = '';
@@ -241,6 +247,7 @@
     } catch (e) {
       console.warn('[mpv] could not subscribe to mpv events', e);
     }
+    window.addEventListener('resize', handlePlayerResize);
 
     try {
       const savedFavorites = await invoke<Favorite[]>('load_favorites');
@@ -275,8 +282,10 @@
   });
 
   onDestroy(() => {
+    window.removeEventListener('resize', handlePlayerResize);
     mpvUnlisten?.();
     void mpvStop().catch(() => {});
+    void embedHide().catch(() => {});
   });
   
   async function loadAllCategories() {
@@ -735,6 +744,7 @@
     playerEngine = engine;
     localStorage.setItem('playerEngine', engine);
     if (showPlayer && playerUrl) {
+      await tick(); // ensure the MPV stage element exists before measuring
       await startWithCurrentEngine(playerUrl, playerTitle);
     }
   }
@@ -759,6 +769,31 @@
     }
   }
 
+  function handlePlayerResize() {
+    if (!showPlayer || playerEngine !== 'mpv' || !mpvRuntime.active) return;
+    // Wait for the browser to finish re-laying out before measuring.
+    requestAnimationFrame(() => {
+      const rect = getEmbedRect();
+      if (rect) void embedReposition(rect).catch(() => {});
+    });
+  }
+
+  /// Compute the player container's bounding rect in physical pixels so the
+  /// embedded X11 window lines up with the Svelte player panel.
+  function getEmbedRect(): EmbedRect | null {
+    // Embed over the video stage only, leaving the controls panel visible.
+    const el = mpvStageEl ?? playerContainerEl;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    return {
+      x: Math.round(r.left * dpr),
+      y: Math.round(r.top * dpr),
+      width: Math.max(1, Math.round(r.width * dpr)),
+      height: Math.max(1, Math.round(r.height * dpr)),
+    };
+  }
+
   async function startMpvPlayback(url: string, title: string) {
     await stopPlayback();
     mpvError = '';
@@ -776,6 +811,19 @@
     displayTime = 0;
     transcodeBaseUrl = '';
     isPlaying = false;
+    // Create the X11 child window over the player panel before mpv starts,
+    // so mpv can render into it via --wid. If embedding is unavailable
+    // (non-X11), fall back to mpv's own window.
+    try {
+      const rect = getEmbedRect();
+      if (rect) {
+        const wid = await embedPrepare(rect);
+        console.info('[mpv] embedded window:', wid || '(none — separate window)');
+      }
+    } catch (e) {
+      console.warn('[mpv] embedding unavailable, using separate window', e);
+      await embedHide().catch(() => {});
+    }
     try {
       const info = await mpvStart(url, title);
       console.info('[mpv] started', info);
@@ -784,6 +832,7 @@
       mpvRuntime = emptyMpvState();
       playerStatus = '';
       mpvError = String(e);
+      await embedHide().catch(() => {});
     }
   }
 
@@ -805,6 +854,11 @@
       await mpvStop();
     } catch {
       // mpv was not running: nothing to do.
+    }
+    try {
+      await embedHide();
+    } catch {
+      // embedded window was already gone
     }
     mpvRuntime = emptyMpvState();
     mpvBitrateEma = 0;
@@ -1959,9 +2013,9 @@
       {#if playbackWarning}
         <div class="player-note">{playbackWarning}</div>
       {/if}
-      <div class="player-container">
+      <div class="player-container" bind:this={playerContainerEl}>
         {#if playerEngine === 'mpv'}
-          <div class="mpv-stage">
+          <div class="mpv-stage" bind:this={mpvStageEl}>
             <div class="mpv-screen">
               <div class="mpv-screen-badge">MPV</div>
               <div class="mpv-screen-title">{playerTitle}</div>

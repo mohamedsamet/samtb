@@ -106,6 +106,27 @@ export async function mpvStop(): Promise<void> {
   return invoke('mpv_stop');
 }
 
+export interface EmbedRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/// Position the embedded video window over the player container and return
+/// the X11 window ID for mpv's --wid option. Empty string on non-X11 systems.
+export async function embedPrepare(rect: EmbedRect): Promise<string> {
+  return invoke<string>('embed_prepare', { rect });
+}
+
+export async function embedReposition(rect: EmbedRect): Promise<void> {
+  return invoke('embed_reposition', { rect });
+}
+
+export async function embedHide(): Promise<void> {
+  return invoke('embed_hide');
+}
+
 export async function mpvCommand(
   args: Array<string | number | boolean>,
 ): Promise<unknown> {

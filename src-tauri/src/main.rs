@@ -1,4 +1,5 @@
 mod api_types;
+mod embed;
 mod mpv;
 
 use api_types::*;
@@ -801,7 +802,10 @@ pub fn run() {
             mpv::mpv_stop,
             mpv::mpv_command,
             mpv::mpv_get_property,
-            mpv::mpv_set_property
+            mpv::mpv_set_property,
+            embed::embed_prepare,
+            embed::embed_reposition,
+            embed::embed_hide
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

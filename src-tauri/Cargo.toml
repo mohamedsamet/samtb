@@ -23,6 +23,10 @@ url = "2.0"
 urlencoding = "2.1"
 base64 = "0.22"
 thiserror = "1.0"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 
 [features]
 # Required for production builds: embeds the frontend and disables the dev URL.

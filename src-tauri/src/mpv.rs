@@ -6,8 +6,9 @@
 //! hardware acceleration, so no `ffmpeg` proxy/transcode is needed.
 //!
 //! This module runs mpv as a child process and drives it over its JSON IPC
-//! socket. Playback happens in mpv's own window; the Svelte UI mirrors mpv's
-//! state through Tauri events and sends commands back over the socket.
+//! socket. On X11 the video is embedded in the app via `--wid` (see
+//! `embed.rs`); the Svelte UI mirrors mpv's state through Tauri events and
+//! sends commands back over the socket.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -364,6 +365,7 @@ fn build_mpv_command(
     start_time: Option<f64>,
     fullscreen: bool,
     headless: bool,
+    wid: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(binary);
     cmd.arg(format!("--input-ipc-server={}", socket.display()));
@@ -372,6 +374,10 @@ fn build_mpv_command(
 
     if headless {
         cmd.args(["--vo=null", "--ao=null", "--force-window=no"]);
+    } else if let Some(id) = wid {
+        // Render into the X11 child window created by embed.rs.
+        cmd.arg(format!("--wid={}", id));
+        cmd.args(["--osc=yes", "--osd-level=1"]);
     } else {
         cmd.args([
             "--force-window=immediate",
@@ -509,6 +515,7 @@ fn start_blocking(
     let _ = std::fs::remove_file(&socket_path);
     let _ = std::fs::remove_file(&log_path);
 
+    let wid = crate::embed::current_wid();
     let mut cmd = build_mpv_command(
         &binary,
         &socket_path,
@@ -518,6 +525,7 @@ fn start_blocking(
         start_time,
         fullscreen.unwrap_or(false),
         headless(),
+        wid.as_deref(),
     );
 
     let child = cmd
@@ -723,6 +731,7 @@ mod tests {
             Some(12.0),
             false,
             false,
+            None,
         );
         let args: Vec<String> = cmd
             .get_args()
@@ -736,6 +745,29 @@ mod tests {
         assert!(joined.contains("--referrer=http://example.com"));
         assert!(joined.contains("--start=12.000"));
         assert!(joined.ends_with("-- http://example.com/live/u/p/1.m3u8"));
+    }
+
+    #[test]
+    fn mpv_args_embed_into_parent_window() {
+        let cmd = build_mpv_command(
+            Path::new("/usr/bin/mpv"),
+            Path::new("/tmp/test.sock"),
+            Path::new("/tmp/test.log"),
+            "http://example.com/live/u/p/1.m3u8",
+            None,
+            None,
+            false,
+            false,
+            Some("12345678"),
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("--wid=12345678"));
+        assert!(!joined.contains("--autofit"));
+        assert!(!joined.contains("--force-window"));
     }
 
     #[test]
@@ -799,6 +831,7 @@ mod tests {
             None,
             false,
             true,
+            None,
         );
         let mut child = cmd.spawn().expect("failed to spawn mpv");
 

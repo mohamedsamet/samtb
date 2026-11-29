@@ -28,12 +28,18 @@ Svelte (contrôles)  ──invoke──▶  Rust (src-tauri/src/mpv.rs)
         └────── "mpv-event" ◀──────────┤
                                        ▼
                                   processus mpv
-                                  (fenêtre vidéo)
+                                  (vidéo embarquée via --wid)
 ```
 
 - `mpv_start` lance mpv avec `--input-ipc-server`, `--keep-open=yes`,
   `--hwdec=auto-safe`, l'User-Agent navigateur et le `Referer` déduit de
   l'URL.
+- Sur X11, `embed_prepare` crée une fenêtre enfant de la fenêtre Tauri,
+  positionnée sur la zone vidéo du lecteur. Son XID est passé à mpv via
+  `--wid` : la vidéo s'affiche **dans l'application**, pas dans une fenêtre
+  séparée. Les contrôles restent visibles en dessous. `embed_reposition`
+  suit les redimensionnements de la fenêtre, et `embed_hide` nettoie à
+  l'arrêt.
 - Un thread Rust lit les messages IPC et les réémet vers le frontend via
   l'événement `mpv-event` (les `time-pos` sont limités à 4/s).
 - Les commandes (`cycle pause`, `seek`, `set_property volume`, `quit`, …)
@@ -47,12 +53,13 @@ la même chaîne.
 ### Pourquoi le processus mpv plutôt que libmpv lié ?
 
 Le rendu de `libmpv` dans une fenêtre Tauri/WebKitGTK exige une surface
-OpenGL dédiée et `libmpv-dev` au moment du build. Pour une branche de test,
-piloter le binaire `mpv` par IPC JSON utilise **exactement les mêmes
-décodeurs FFmpeg** (donc les mêmes capacités codec) sans dépendance de
-compilation supplémentaire. L'intégration est isolée derrière les commandes
-Tauri (`mpv_start`, `mpv_command`, …) : un passage ultérieur à `libmpv`
-avec rendu embarqué ne toucherait que `src-tauri/src/mpv.rs`.
+OpenGL dédiée et `libmpv-dev` au moment du build. Piloter le binaire `mpv`
+par IPC JSON utilise **exactement les mêmes décodeurs FFmpeg** (donc les
+mêmes capacités codec) sans dépendance de compilation supplémentaire.
+L'embarquement est obtenu avec `--wid` sur X11 (fenêtre enfant créée par
+`src-tauri/src/embed.rs`), ce qui évite d'avoir à lier `libmpv`.
+L'intégration est isolée derrière les commandes Tauri (`mpv_start`,
+`embed_prepare`, `mpv_command`, …).
 
 ## 3. Installation de mpv
 
@@ -83,7 +90,8 @@ Ordre de résolution du binaire :
 2. Ouvrir une chaîne : le moteur MPV est sélectionné par défaut s'il est
    disponible.
 3. Le lecteur affiche l'état, le codec et les contrôles ; **la vidéo est
-   rendue dans la fenêtre mpv**.
+   rendue directement dans le panneau du lecteur** (X11). Sur Wayland ou
+   si l'embarquement échoue, mpv retombe sur sa propre fenêtre.
 4. Utiliser le sélecteur **MPV / WebKit** pour basculer à chaud.
 
 Contrôles disponibles dans l'app : lecture/pause, redémarrage, position,
@@ -133,7 +141,7 @@ top -p "$(pgrep -f 'iptv-mpv' | head -1)"
 |----------|------------------|
 | Bouton MPV grisé | mpv introuvable : `sudo apt install mpv` ou `scripts/setup-mpv.sh` |
 | `mpv did not open its IPC socket` | binaire cassé / libs manquantes ; voir le log indiqué |
-| Pas de fenêtre vidéo | session Wayland sans pilote ; tester `MPV` depuis un terminal pour voir stderr |
+| Vidéo dans une fenêtre séparée | session Wayland ou `embed_prepare` a échoué ; voir la console (`[mpv] embedded window`) |
 | Codec affiché mais écran noir | forcer `IPTV_MPV_HEADLESS=0` et vérifier `~/.config/mpv/mpv.conf` |
 
 Journaux : `/tmp/iptv-mpv-<pid>-<génération>.log`.
@@ -145,11 +153,10 @@ Variables utiles :
 
 ## 7. Limites connues de cette branche
 
-- **Fenêtre séparée** : mpv rend la vidéo dans sa propre fenêtre ; le
-  modal de l'app sert de télécommande. L'embarquement via `--wid` (X11)
-  n'est pas implémenté ici.
-- **Wayland** : mpv utilise Wayland nativement ; l'embedding X11 n'est pas
-  concerné puisque la fenêtre est séparée.
+- **Wayland** : `--wid` est une fonctionnalité X11. Sous Wayland, mpv
+  utilise sa propre fenêtre (l'embedding n'est pas disponible).
+- **Redimensionnement** : la fenêtre vidéo embarquée suit les
+  redimensionnements de la fenêtre principale via `embed_reposition`.
 - **Pas de reprise VOD** : le redémarrage repart de zéro (pas de
   mémorisation de position).
 - **Pas de sélection de piste** audio/sous-titres dans l'UI (disponible via
