@@ -905,6 +905,20 @@
     return currentChannelStream !== null && currentChannelList.length > 0 && currentChannelIndex >= 0;
   }
 
+  function getResolution(height: number) {
+    if (height >= 3840) return '4k';
+    if (height >= 2160) return 'sqhd';
+    if (height >= 1441) return 'fhd';
+    if (height >= 769) return 'hd';
+    return 'sd';
+  }
+
+  function getResolutionLabel(res: 'sd' | 'hd' | 'fhd' | 'sqhd' | '4k'): string {
+    if (res === '4k') return '4K';
+    if (res === 'sqhd') return '1.5K';
+    return res.toUpperCase();
+  }
+
   function switchToChannelAtIndex(index: number) {
     if (index >= 0 && index < currentChannelList.length) {
       const stream = currentChannelList[index];
@@ -2552,28 +2566,46 @@
             </button>
           {/if}
           {#if playerEngine === 'mpv'}
-            <span class="player-codec-badge badge-native" title={playbackReason}>
-              {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'MPV'}
-              {#if mpvRuntime.videoHeight > 0}{mpvRuntime.videoHeight}p{/if}
-              <span class="player-codec-mode">native mpv</span>
-            </span>
+            <div class="player-badge-group">
+              <!-- Stream Type Badge -->
+              <span class="player-badge player-badge-live">
+                LIVE TV
+              </span>
+              <span class="player-badge player-badge-resolution player-badge-{getResolution(mpvRuntime.videoHeight)}">
+                {getResolutionLabel(getResolution(mpvRuntime.videoHeight))}
+              </span>
+              <!-- Codec Badge -->
+              <span class="player-codec-badge badge-native" title={playbackReason}>
+                {mpvRuntime.videoCodec ? mpvRuntime.videoCodec.toUpperCase() : 'H264'}
+                <span class="player-codec-mode">native mpv</span>
+              </span>
+            </div>
             <span class="player-bitrate" title="Current download bitrate">
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
           {:else if playerCodecInfo}
-            <span
-              class="player-codec-badge"
-              class:badge-remux={playbackMode === 'remux'}
-              class:badge-transcode={playbackMode === 'transcode'}
-              title={playbackReason}
-            >
-              {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
-              {#if playerCodecInfo.height > 0}{playerCodecInfo.height}p{/if}
-              <span class="player-codec-mode">
-                {playbackMode === 'native' ? 'direct' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
+            <div class="player-badge-group">
+              <!-- Stream Type Badge -->
+              <span class="player-badge player-badge-live">
+                LIVE TV
               </span>
-            </span>
+              <span class="player-badge player-badge-resolution player-badge-{getResolution(playerCodecInfo.height)}">
+                {getResolutionLabel(getResolution(playerCodecInfo.height))}
+              </span>
+              <!-- Codec Badge -->
+              <span
+                class="player-codec-badge"
+                class:badge-remux={playbackMode === 'remux'}
+                class:badge-transcode={playbackMode === 'transcode'}
+                title={playbackReason}
+              >
+                {playerCodecInfo.has_video ? (playerCodecInfo.video_codec || 'video').toUpperCase() : 'AUDIO'}
+                <span class="player-codec-mode">
+                  {playbackMode === 'native' ? 'direct' : playbackMode === 'remux' ? 'audio remux' : 'transcode'}
+                </span>
+              </span>
+            </div>
           {/if}
         </div>
         <div class="player-header-actions">
