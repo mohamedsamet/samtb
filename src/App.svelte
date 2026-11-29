@@ -213,9 +213,9 @@
   let transcodeBaseUrl = '';
   let isPlaying = false;
 
-  // Playback engine (this branch): 'mpv' renders natively in mpv's own window
-  // and handles every codec; 'webkit' keeps the old hls.js/ffmpeg-proxy path
-  // for comparison.
+  // Playback engine (this branch): 'mpv' renders natively (embedded in the
+  // app on X11) and handles every codec; 'webkit' keeps the old hls.js/
+  // ffmpeg-proxy path for comparison.
   type PlayerEngine = 'mpv' | 'webkit';
   let playerEngine: PlayerEngine = 'mpv';
   let mpvInfo: MpvAvailability | null = null;
@@ -2048,7 +2048,7 @@
                 {#if mpvRuntime.duration > 0} · {formatTime(mpvRuntime.duration)}{/if}
               </div>
               <div class="mpv-screen-hint">
-                Video is rendered natively by MPV in its own window — no transcode and no proxy.
+                Video is rendered natively by MPV inside this panel — no transcode and no proxy.
                 Use the controls below or MPV's own on-screen controls.
               </div>
             </div>

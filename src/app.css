@@ -650,21 +650,21 @@ body {
   flex-direction: column;
 }
 
-/* MPV renders video in its own window: keep the controller compact so the
-   video stays visible behind it. */
+/* MPV renders the video into an embedded X11 window over .mpv-stage, so the
+   modal itself is a full-sized player panel, centred in the main window. */
 .player-modal-overlay.engine-mpv {
-  align-items: flex-end;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: center;
   padding: 24px;
-  background-color: rgba(0, 0, 0, 0.3);
+  background-color: rgba(0, 0, 0, 0.75);
 }
 
 .player-modal.engine-mpv {
-  width: 460px;
-  height: auto;
-  max-width: 460px;
-  max-height: 78%;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  width: 80%;
+  height: 80%;
+  max-width: 80%;
+  max-height: 80%;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 
 .player-modal.engine-mpv .mpv-screen {
