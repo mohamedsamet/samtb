@@ -361,6 +361,7 @@
   let mpvError = '';
   let mpvStarting = false;
   let mpvDebug = '';
+  let mpvEventCount = 0;
   let mpvUnlisten: UnlistenFn | null = null;
   
   // Load saved config and favorites on mount
@@ -1017,11 +1018,13 @@
   }
 
   function handleMpvEvent(event: MpvEvent) {
+    mpvEventCount++;
+    mpvDebug = `#${mpvEventCount} ${event.event}${event.name ? ':' + event.name : ''}`;
     const before = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
     mpvRuntime = reduceMpvEvent(mpvRuntime, event);
     if (event.event === 'property-change' && (event.name === 'video-params' || event.name === 'video-format' || event.name === 'width' || event.name === 'height' || event.name === 'dwidth' || event.name === 'dheight')) {
       const after = { w: mpvRuntime.videoWidth, h: mpvRuntime.videoHeight, r: mpvRuntime.resolution };
-      mpvDebug = `${event.name}: ${JSON.stringify(event.data)?.slice(0, 120)} | ${before.h}p/${before.r} -> ${after.h}p/${after.r}`;
+      mpvDebug = `#${mpvEventCount} ${event.name}: ${JSON.stringify(event.data)?.slice(0, 80)} | ${before.h}p/${before.r}->${after.h}p/${after.r}`;
       console.warn('[mpv-debug]', event.name, event.data, 'before', before, 'after', after);
     }
     updateMpvBitrate();
@@ -2616,7 +2619,7 @@
               <span class="bitrate-label">BITRATE</span>
               {bitrateText}
             </span>
-            <span class="player-badge" style="font-size:10px;opacity:.8;">dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution}{mpvDebug ? ' | ' + mpvDebug.slice(0,60) : ''}</span>
+            <span class="player-badge" style="font-size:10px;opacity:.8;">dbg:{mpvRuntime.videoWidth}x{mpvRuntime.videoHeight}/{mpvRuntime.resolution} ev:{mpvEventCount}{mpvDebug ? ' | ' + mpvDebug.slice(0,50) : ''}</span>
           {:else if playerCodecInfo}
             <span
               class="player-codec-badge"
