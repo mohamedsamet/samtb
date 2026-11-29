@@ -27,8 +27,6 @@ struct EmbeddedWindow {
     #[cfg(target_os = "linux")]
     parent: u32,
     #[cfg(target_os = "linux")]
-    root: u32,
-    #[cfg(target_os = "linux")]
     fullscreen: bool,
     rect: EmbedRect,
 }
@@ -72,13 +70,7 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
 
     if need_create {
         *guard = None;
-        let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
-        let root = conn
-            .setup()
-            .roots
-            .get(screen as usize)
-            .ok_or_else(|| "no X11 screen".to_string())?
-            .root;
+        let (conn, _screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let wid = conn.generate_id().map_err(|e| e.to_string())?;
         conn.create_window(
             COPY_DEPTH_FROM_PARENT,
@@ -104,7 +96,6 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
             connection: conn,
             window: wid,
             parent,
-            root,
             fullscreen: false,
             rect,
         });
@@ -162,15 +153,22 @@ pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
     Ok(())
 }
 
-/// Toggle fullscreen by reparenting the embedded window to the X11 root and
-/// resizing it to cover the whole screen. mpv's own `fullscreen` property does
-/// not work with `--wid` (mpv doesn't own a top-level window), so we drive the
-/// X11 window directly instead.
+/// Toggle fullscreen. mpv's own `fullscreen` property has no effect with
+/// `--wid`, so we make the Tauri window fullscreen and resize the embedded
+/// X11 child window to cover the whole screen.
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn embed_fullscreen(enabled: bool) -> Result<(), String> {
+pub fn embed_fullscreen(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri::Manager;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
+
+    // Drive the Tauri window itself into fullscreen so the whole app covers
+    // the screen and the embedded X window can be enlarged to match.
+    let main = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    main.set_fullscreen(enabled).map_err(|e| e.to_string())?;
 
     let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
     let Some(existing) = guard.as_mut() else {
@@ -180,27 +178,18 @@ pub fn embed_fullscreen(enabled: bool) -> Result<(), String> {
         return Ok(());
     }
 
+    let (window, connection) = (existing.window, &existing.connection);
     if enabled {
-        let screen = existing
-            .connection
+        let screen = connection
             .setup()
             .roots
             .first()
             .ok_or_else(|| "no X11 screen".to_string())?;
         let width = screen.width_in_pixels as u32;
         let height = screen.height_in_pixels as u32;
-        let root = existing.root;
-
-        // Reparent to root (X11 unmaps the window on reparent), then resize and
-        // map it above everything else.
-        existing
-            .connection
-            .reparent_window(existing.window, root, 0, 0)
-            .map_err(|e| e.to_string())?;
-        existing
-            .connection
+        connection
             .configure_window(
-                existing.window,
+                window,
                 &ConfigureWindowAux::new()
                     .x(0)
                     .y(0)
@@ -209,22 +198,12 @@ pub fn embed_fullscreen(enabled: bool) -> Result<(), String> {
                     .stack_mode(StackMode::ABOVE),
             )
             .map_err(|e| e.to_string())?;
-        existing
-            .connection
-            .map_window(existing.window)
-            .map_err(|e| e.to_string())?;
         existing.fullscreen = true;
     } else {
-        // Reparent back into the Tauri window and restore the player rect.
-        let (parent, rect) = (existing.parent, existing.rect);
-        existing
-            .connection
-            .reparent_window(existing.window, parent, rect.x as i16, rect.y as i16)
-            .map_err(|e| e.to_string())?;
-        existing
-            .connection
+        let rect = existing.rect;
+        connection
             .configure_window(
-                existing.window,
+                window,
                 &ConfigureWindowAux::new()
                     .x(rect.x as i32)
                     .y(rect.y as i32)
@@ -233,13 +212,9 @@ pub fn embed_fullscreen(enabled: bool) -> Result<(), String> {
                     .stack_mode(StackMode::ABOVE),
             )
             .map_err(|e| e.to_string())?;
-        existing
-            .connection
-            .map_window(existing.window)
-            .map_err(|e| e.to_string())?;
         existing.fullscreen = false;
     }
-    existing.connection.flush().map_err(|e| e.to_string())?;
+    connection.flush().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -280,7 +255,7 @@ pub fn embed_hide() -> Result<(), String> {
 
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub fn embed_fullscreen(_enabled: bool) -> Result<(), String> {
+pub fn embed_fullscreen(_app: tauri::AppHandle, _enabled: bool) -> Result<(), String> {
     Ok(())
 }
 

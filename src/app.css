@@ -914,6 +914,38 @@ body {
 }
 
 /* MPV engine (test branch) */
+.player-float-fullscreen {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(var(--accent-rgb), 0.5);
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.3), rgba(var(--accent-rgb), 0.1));
+  color: #fff;
+  cursor: pointer;
+  transition: transform 0.15s ease, background 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.player-float-fullscreen:hover {
+  background: linear-gradient(135deg, var(--accent), #c93854);
+  transform: scale(1.08);
+  box-shadow: 0 4px 20px rgba(var(--accent-rgb), 0.45);
+}
+
+.player-float-fullscreen.active {
+  background: linear-gradient(135deg, #4ade80, #2fbf71);
+  border-color: #4ade80;
+}
+
+.player-float-fullscreen svg {
+  width: 22px;
+  height: 22px;
+}
+
 .player-header-actions {
   display: flex;
   align-items: center;

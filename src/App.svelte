@@ -2039,6 +2039,28 @@
           {/if}
         </div>
         <div class="player-header-actions">
+          {#if playerEngine === 'mpv' && mpvRuntime.active}
+            <button
+              class="player-float-fullscreen"
+              class:active={mpvRuntime.fullscreen}
+              title={mpvRuntime.fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
+              on:click={mpvToggleFullscreen}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                {#if mpvRuntime.fullscreen}
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3"></path>
+                  <path d="M21 8h-3a2 2 0 0 1-2-2V3"></path>
+                  <path d="M3 16h3a2 2 0 0 1 2 2v3"></path>
+                  <path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>
+                {:else}
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3"></path>
+                  <path d="M21 8V5a2 2 0 0 0-2-2h-3"></path>
+                  <path d="M3 16v3a2 2 0 0 0 2 2h3"></path>
+                  <path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>
+                {/if}
+              </svg>
+            </button>
+          {/if}
           <div class="player-engine-toggle" title="Playback engine (test branch)">
             <button
               class:active={playerEngine === 'mpv'}
