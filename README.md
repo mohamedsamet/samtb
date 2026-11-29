@@ -97,6 +97,28 @@ Launch from terminal to test:
 gio launch ~/Bureau/"IPTV Player.desktop"
 ```
 
+## MPV Playback Engine (test branch)
+
+This branch adds an alternative native playback engine backed by **mpv**.
+mpv decodes H.264, HEVC, MPEG-2, AC-3/E-AC-3, MP2 and DTS natively (with
+hardware acceleration) and needs no `ffprobe` probe or `ffmpeg` transcode
+proxy. The existing WebKitGTK + hls.js engine is still available for
+comparison.
+
+Install mpv either system-wide or locally (no root):
+
+```bash
+sudo apt install mpv          # option A
+./scripts/setup-mpv.sh        # option B: extracts mpv into tools/mpv/
+```
+
+In the player header, use the **MPV / WebKit** switch to compare engines on
+the same channel. With MPV selected the video is rendered in mpv's own
+window; the app modal mirrors mpv's state and provides transport controls.
+
+See [`docs/mpv-player.md`](docs/mpv-player.md) for architecture, troubleshooting
+and limitations.
+
 ## Configuration
 
 On first launch, a config modal asks for:
