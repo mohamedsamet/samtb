@@ -270,6 +270,11 @@
   let catalogError = '';
   let catalogTimer: ReturnType<typeof setInterval> | null = null;
   let catalogUnlisten: UnlistenFn | null = null;
+  let catalogRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let catalogRetryPending = false;
+  // First automatic check runs one minute after launch; failed checks keep
+  // retrying on this interval until one succeeds.
+  const CATALOG_RETRY_DELAY_MS = 60 * 1000;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -424,9 +429,10 @@
         await loadAllCategories();
         // Load all live channels in background for global search
         loadAllLiveStreams();
-        // Load persisted diffs first, then refresh once if today's check is missing.
+        // Load persisted diffs first, then schedule the first automatic check
+        // a minute later so it does not compete with the startup request burst.
         await loadCatalogData();
-        void refreshCatalogData(false);
+        scheduleCatalogRefresh();
       } else {
         openConfigModal();
       }
@@ -435,8 +441,9 @@
       openConfigModal();
     }
     // Hourly wake-up; the backend decides whether a new daily fetch is due.
+    // A failed background check also drives the per-minute retry loop.
     catalogTimer = setInterval(() => {
-      if (serverConfig) void refreshCatalogData(false);
+      if (serverConfig) scheduleCatalogRefresh(0);
     }, 60 * 60 * 1000);
   });
 
@@ -445,6 +452,7 @@
     window.removeEventListener('keydown', handleGlobalKeydown);
     mpvUnlisten?.();
     catalogUnlisten?.();
+    clearCatalogRetry();
     if (catalogTimer) clearInterval(catalogTimer);
     void mpvStop().catch(() => {});
     void embedHide().catch(() => {});
@@ -482,19 +490,52 @@
     }
   }
 
-  async function refreshCatalogData(force: boolean) {
-    if (!serverConfig || catalogRefreshing) return;
+  async function refreshCatalogData(force: boolean): Promise<boolean> {
+    if (!serverConfig) return false;
+    // Another check (manual click, hourly tick or the retry loop) is already
+    // running; the retry scheduler will try again shortly.
+    if (catalogRefreshing) return false;
     catalogRefreshing = true;
     catalogError = '';
     try {
       await invoke('refresh_catalog', { config: serverConfig, force });
       selectedReportDate = '';
+      clearCatalogRetry();
       await loadCatalogData();
+      return true;
     } catch (e) {
       catalogError = 'Failed to refresh catalog: ' + String(e);
+      return false;
     } finally {
       catalogRefreshing = false;
     }
+  }
+
+  function clearCatalogRetry() {
+    if (catalogRetryTimer) {
+      clearTimeout(catalogRetryTimer);
+      catalogRetryTimer = null;
+    }
+    catalogRetryPending = false;
+  }
+
+  // Schedule the next automatic check. The first one waits a minute so the
+  // startup burst of category/search requests is over; a failed check retries
+  // every minute until the backend reports success.
+  function scheduleCatalogRefresh(delayMs = CATALOG_RETRY_DELAY_MS) {
+    if (!serverConfig) return;
+    clearCatalogRetry();
+    catalogRetryPending = true;
+    catalogRetryTimer = setTimeout(() => {
+      catalogRetryTimer = null;
+      catalogRetryPending = false;
+      void refreshCatalogWithRetry(false);
+    }, delayMs);
+  }
+
+  async function refreshCatalogWithRetry(force: boolean) {
+    const ok = await refreshCatalogData(force);
+    if (!ok) scheduleCatalogRefresh();
   }
 
   function openConfigModal() {
@@ -542,7 +583,7 @@
       loadAllLiveStreams();
       // New server: establish a fresh baseline instead of reusing old diffs.
       await loadCatalogData();
-      void refreshCatalogData(true);
+      void refreshCatalogWithRetry(true);
     } catch (e) {
       configError = 'Failed to save config: ' + String(e);
     }
@@ -2017,14 +2058,19 @@
             <button
               class="btn btn-secondary diff-refresh-btn"
               disabled={catalogRefreshing || !serverConfig}
-              on:click={() => refreshCatalogData(true)}
+              on:click={() => void refreshCatalogWithRetry(true)}
             >
               {catalogRefreshing ? 'Checking...' : 'Refresh now'}
             </button>
           </div>
 
           {#if catalogError}
-            <div class="diff-error">{catalogError}</div>
+            <div class="diff-error">
+              {catalogError}
+              {#if catalogRetryPending}
+                <span class="diff-retry-note">Retrying automatically in 1 minute…</span>
+              {/if}
+            </div>
           {/if}
 
           {#if catalogLoading && !catalogData.reports.length}
@@ -2044,7 +2090,7 @@
                 Data is checked automatically once a day, on launch and while the app is open.
               </p>
               {#if serverConfig && !catalogRefreshing}
-                <button class="btn btn-primary" on:click={() => refreshCatalogData(true)}>Check now</button>
+                <button class="btn btn-primary" on:click={() => void refreshCatalogWithRetry(true)}>Check now</button>
               {/if}
             </div>
           {:else}

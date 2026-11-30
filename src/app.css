@@ -1690,6 +1690,13 @@ body {
   font-size: 0.85rem;
 }
 
+.diff-retry-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
 .diff-tabs {
   display: flex;
   gap: 8px;

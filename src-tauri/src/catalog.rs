@@ -1,8 +1,9 @@
 //! Daily catalog snapshots and added/dropped diff reports.
 //!
 //! The backend owns the snapshot history so the UI stays a thin consumer.
-//! A full refresh is attempted at startup (and hourly thereafter); the actual
-//! provider fetch only happens once per UTC day unless `force` is requested.
+//! A full refresh is attempted a minute after startup (and hourly thereafter);
+//! the actual provider fetch only happens once per UTC day unless `force` is
+//! requested.
 
 use crate::api_types::{ServerConfig, SeriesStream, Stream, VodStream};
 use crate::{api_get, api_url, normalize_base_url, Result};
@@ -23,6 +24,7 @@ pub const MAX_REPORTS: usize = 30;
 
 /// Serialized access to the refresh routine: the hourly ticker and a manual
 /// "Refresh now" click must never fetch the same provider twice at once.
+/// Callers queue on the lock and then reuse the report the winner wrote.
 pub struct RefreshLock(pub tokio::sync::Mutex<()>);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,13 +399,19 @@ pub async fn refresh_catalog(
     app: &AppHandle,
     force: bool,
 ) -> Result<DataDiffReport> {
+    // Wait for an in-flight refresh instead of failing: the hourly ticker and
+    // the UI retry loop routinely overlap, and both should get a valid report.
     let lock = app.try_state::<RefreshLock>();
-    let _guard = lock.as_ref().and_then(|state| state.0.try_lock().ok());
-    let lock_busy = lock.is_some() && _guard.is_none();
+    let _guard = match lock.as_ref() {
+        Some(state) => Some(state.0.lock().await),
+        None => None,
+    };
 
     let store = app.store(STORE_FILE).map_err(|e| e.to_string())?;
     let (today, _) = now_parts();
     let key = server_key(config)?;
+    // Re-read after acquiring the lock: another refresh may have just finished
+    // and written today's snapshot and report.
     let latest = read_snapshot(&store);
     let cached = cached_report(&store, &today);
     let up_to_date = latest.as_ref().map_or(false, |s| s.server_key == key)
@@ -411,9 +419,6 @@ pub async fn refresh_catalog(
         && cached.is_some();
     if !force && up_to_date {
         return Ok(cached.expect("up_to_date requires a cached report"));
-    }
-    if lock_busy {
-        return cached.ok_or_else(|| "A catalog refresh is already in progress".to_string());
     }
 
     // A snapshot from a different server is never a valid baseline. Snapshots

@@ -799,10 +799,14 @@ pub fn run() {
         .manage(mpv::MpvState::default())
         .manage(catalog::RefreshLock(tokio::sync::Mutex::new(())))
         .setup(|app| {
-            // Check hourly; the backend itself only fetches once per UTC day.
+            // Wait a minute before the first check so it does not compete with
+            // the burst of requests the UI makes while loading; check hourly
+            // thereafter. The backend itself only fetches once per UTC day.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
+                let start = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+                let mut ticker =
+                    tokio::time::interval_at(start, std::time::Duration::from_secs(3600));
                 loop {
                     ticker.tick().await;
                     let config = match load_server_config(handle.clone()).await {
