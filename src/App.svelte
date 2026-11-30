@@ -179,6 +179,14 @@
     fixtures: FootballFixture[];
   }
 
+  // One renderable block of the view: either the live section pinned to the
+  // top, or a competition group below the separator.
+  interface FootballSection {
+    live: boolean;
+    competition: string;
+    fixtures: FootballFixture[];
+  }
+
   type PlaybackMode = 'native' | 'remux' | 'transcode';
 
   interface PlaybackDecision {
@@ -645,11 +653,19 @@
     }
   }
 
-  // LiveOnSat lists fixtures league by league; group them for display and
-  // order groups by their earliest kick-off.
+  // Live fixtures are lifted out of their competition group and pinned to the
+  // top of the view, so they need their league spelled out on the row itself.
+  $: liveFixtures = footballSchedule.fixtures
+    .filter((fixture) => liveFixtureKeys.has(fixtureKey(fixture)))
+    .slice()
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  // Everything not currently live, grouped by competition and ordered by each
+  // group's earliest kick-off.
   $: footballGroups = (() => {
     const byCompetition = new Map<string, FootballFixture[]>();
     for (const fixture of footballSchedule.fixtures) {
+      if (liveFixtureKeys.has(fixtureKey(fixture))) continue;
       const list = byCompetition.get(fixture.competition);
       if (list) {
         list.push(fixture);
@@ -670,6 +686,17 @@
     );
     return groups;
   })();
+
+  // Live block first (only while something is live), then the league groups.
+  // Kept as one list so both kinds of block share a single template.
+  $: footballSections = [
+    ...(liveFixtures.length
+      ? [{ live: true, competition: 'Live now', fixtures: liveFixtures }]
+      : []),
+    ...footballGroups.map(
+      (group): FootballSection => ({ live: false, ...group })
+    ),
+  ];
 
   function openConfigModal() {
     configForm = serverConfig
@@ -2347,7 +2374,7 @@
             <p>{footballError}</p>
             <button class="btn btn-primary" on:click={() => void loadFootball(true)}>Retry</button>
           </div>
-        {:else if footballGroups.length === 0}
+        {:else if footballSections.length === 0}
           <div class="empty-state">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="9"></circle>
@@ -2382,11 +2409,18 @@
               </button>
             </div>
 
-            {#each footballGroups as group (group.competition)}
+            {#each footballSections as section, index (section.competition)}
               <section class="football-group">
-                <h3 class="football-group-title">{group.competition}</h3>
+                <h3 class="football-group-title" class:football-live-title={section.live}>
+                  {#if section.live}
+                    <span class="football-live on" aria-hidden="true"></span>
+                    Live now ({section.fixtures.length})
+                  {:else}
+                    {section.competition}
+                  {/if}
+                </h3>
                 <div class="football-list">
-                  {#each group.fixtures as fixture}
+                  {#each section.fixtures as fixture}
                     {@const isLive = liveFixtureKeys.has(fixtureKey(fixture))}
                     <div class="football-row" class:live={isLive}>
                       <span
@@ -2402,10 +2436,18 @@
                         <span class="football-vs">v</span>
                         <span class="football-team away">{fixture.away}</span>
                       </span>
+                      {#if section.live}
+                        <!-- Pulled out of its league group, so the league is
+                             spelled out here instead of in a header above. -->
+                        <span class="football-comp">{fixture.competition}</span>
+                      {/if}
                     </div>
                   {/each}
                 </div>
               </section>
+              {#if section.live && index < footballSections.length - 1}
+                <hr class="football-separator" />
+              {/if}
             {/each}
           </div>
         {/if}

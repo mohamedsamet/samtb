@@ -2009,6 +2009,33 @@ body {
   text-transform: uppercase;
 }
 
+/* Rule that closes the live block and hands over to the league groups. */
+.football-separator {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0 0 16px;
+}
+
+.football-live-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #ff6b6b;
+  background: rgba(255, 59, 48, 0.1);
+}
+
+/* League for a live match, which has been lifted out of its own group. */
+.football-comp {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
 /* Sidebar badge: number of matches in progress right now. Mirrors
    .diff-nav-count but red, so it reads as "live". */
 .football-nav-count {
