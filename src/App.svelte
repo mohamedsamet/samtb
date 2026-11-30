@@ -301,6 +301,10 @@
   let footballLoading = false;
   let footballError = '';
   let footballLoaded = false;
+  // Wall clock driving the live badge. Kept ticking for the app's lifetime by
+  // a single interval so the sidebar count stays correct on every view.
+  let now = Date.now();
+  let footballClock: ReturnType<typeof setInterval> | null = null;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -471,6 +475,13 @@
     catalogTimer = setInterval(() => {
       if (serverConfig) scheduleCatalogRefresh(0);
     }, 60 * 60 * 1000);
+
+    // Fetch today's fixtures straight away so the sidebar badge is accurate
+    // before the Live Football view is ever opened. The view reuses this
+    // cached result; its Refresh button forces a re-fetch.
+    void loadFootball();
+    // The badge counts live matches, so the clock must tick on every view.
+    setFootballTicker(true);
   });
 
   onDestroy(() => {
@@ -480,6 +491,7 @@
     catalogUnlisten?.();
     clearCatalogRetry();
     if (catalogTimer) clearInterval(catalogTimer);
+    setFootballTicker(false);
     void mpvStop().catch(() => {});
     void embedHide().catch(() => {});
   });
@@ -587,6 +599,50 @@
       hour: '2-digit',
       minute: '2-digit',
     });
+  }
+
+  // How long after kick-off a fixture still counts as being in progress.
+  // 90 minutes of regulation plus half-time and stoppage time, rounded up to
+  // two hours. LiveOnSat publishes no status (every `notes` block on the page
+  // is empty), so elapsed time against the kick-off is the only signal we have.
+  const MATCH_LIVE_WINDOW_SECONDS = 2 * 60 * 60;
+
+  // Stable identity for a fixture; used to key the set of live matches.
+  function fixtureKey(fixture: FootballFixture): string {
+    return `${fixture.competition}|${fixture.home}|${fixture.away}|${fixture.timestamp}`;
+  }
+
+  // Keys of every fixture whose two-hour window spans `nowMs`. Takes the clock
+  // as an argument so the reactive statement below tracks it directly - Svelte
+  // cannot see inside a function that reads `now` on its own.
+  function buildLiveFixtureKeys(fixtures: FootballFixture[], nowMs: number): Set<string> {
+    const keys = new Set<string>();
+    const nowSeconds = nowMs / 1000;
+    for (const fixture of fixtures) {
+      if (!fixture.timestamp) continue;
+      const elapsed = nowSeconds - fixture.timestamp;
+      if (elapsed >= 0 && elapsed < MATCH_LIVE_WINDOW_SECONDS) {
+        keys.add(fixtureKey(fixture));
+      }
+    }
+    return keys;
+  }
+
+  // Re-evaluated whenever the schedule or the clock changes.
+  $: liveFixtureKeys = buildLiveFixtureKeys(footballSchedule.fixtures, now);
+
+  // The badge depends on wall-clock time, so the clock needs to tick on every
+  // view, not just this one. Started on mount, stopped on destroy.
+  function setFootballTicker(active: boolean) {
+    if (active && !footballClock) {
+      now = Date.now();
+      footballClock = setInterval(() => {
+        now = Date.now();
+      }, 30 * 1000);
+    } else if (!active && footballClock) {
+      clearInterval(footballClock);
+      footballClock = null;
+    }
   }
 
   // LiveOnSat lists fixtures league by league; group them for display and
@@ -1901,6 +1957,9 @@
             <path d="M12 3v4.2M4.6 9.7l3 .9M19.4 9.7l-3 .9M7.2 19.2l2.4-3.5M16.8 19.2l-2.4-3.5"></path>
           </svg>
           Live Football
+          {#if liveFixtureKeys.size > 0}
+            <span class="football-nav-count">{liveFixtureKeys.size}</span>
+          {/if}
         </button>
         <button 
           class="nav-item" 
@@ -2328,7 +2387,15 @@
                 <h3 class="football-group-title">{group.competition}</h3>
                 <div class="football-list">
                   {#each group.fixtures as fixture}
-                    <div class="football-row">
+                    {@const isLive = liveFixtureKeys.has(fixtureKey(fixture))}
+                    <div class="football-row" class:live={isLive}>
+                      <span
+                        class="football-live"
+                        class:on={isLive}
+                        role={isLive ? 'img' : undefined}
+                        aria-label={isLive ? 'Live' : undefined}
+                        title={isLive ? 'Live' : undefined}
+                      ></span>
                       <span class="football-time">{formatKickOff(fixture.timestamp)}</span>
                       <span class="football-teams">
                         <span class="football-team home">{fixture.home}</span>

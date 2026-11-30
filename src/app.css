@@ -2009,6 +2009,57 @@ body {
   text-transform: uppercase;
 }
 
+/* Sidebar badge: number of matches in progress right now. Mirrors
+   .diff-nav-count but red, so it reads as "live". */
+.football-nav-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ff3b30;
+  /* Separates the red pill from the red gradient on the active nav item. */
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.22);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Live badge. The dot is rendered for every row - transparent until the
+   match kicks off - so adding it never shifts the time column. */
+.football-live {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background-color: transparent;
+}
+
+.football-live.on {
+  background-color: #ff3b30;
+  animation: football-live-ping 1.6s ease-out infinite;
+}
+
+.football-row.live .football-time {
+  color: #ff6b6b;
+}
+
+@keyframes football-live-ping {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(255, 59, 48, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 59, 48, 0);
+  }
+}
+
 @media (max-width: 640px) {
   .football-toolbar {
     flex-direction: column;
