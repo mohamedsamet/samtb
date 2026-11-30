@@ -160,6 +160,33 @@
 
   type DataDiffTab = 'channels' | 'movies' | 'series';
 
+  // Live Football: today's fixtures scraped from LiveOnSat (mirror football.rs).
+  interface FootballFixture {
+    competition: string;
+    home: string;
+    away: string;
+    /** Kick-off as Unix seconds (UTC). */
+    timestamp: number;
+  }
+
+  interface FootballSchedule {
+    fixtures: FootballFixture[];
+    source_updated: string;
+  }
+
+  interface FootballGroup {
+    competition: string;
+    fixtures: FootballFixture[];
+  }
+
+  // One renderable block of the view: either the live section pinned to the
+  // top, or a competition group below the separator.
+  interface FootballSection {
+    live: boolean;
+    competition: string;
+    fixtures: FootballFixture[];
+  }
+
   type PlaybackMode = 'native' | 'remux' | 'transcode';
 
   interface PlaybackDecision {
@@ -252,7 +279,7 @@
   let configError = '';
   
   type ChannelListView = 'recent';
-  let activeView: 'live' | 'vod' | 'series' | 'categories' | 'favorites' | 'dataDiff' | ChannelListView | 'search' = 'categories';
+  let activeView: 'live' | 'vod' | 'series' | 'categories' | 'favorites' | 'dataDiff' | 'liveFootball' | ChannelListView | 'search' = 'categories';
   let activeCategory: 'live' | 'vod' | 'series' = 'live';
 
   // Daily catalog diff state. Reports are owned by the backend; the UI only
@@ -275,6 +302,17 @@
   // First automatic check runs one minute after launch; failed checks keep
   // retrying on this interval until one succeeds.
   const CATALOG_RETRY_DELAY_MS = 60 * 1000;
+
+  // Live Football: today's fixtures from LiveOnSat. Loaded lazily the first
+  // time the view opens, then cached for the session (Refresh re-fetches).
+  let footballSchedule: FootballSchedule = { fixtures: [], source_updated: '' };
+  let footballLoading = false;
+  let footballError = '';
+  let footballLoaded = false;
+  // Wall clock driving the live badge. Kept ticking for the app's lifetime by
+  // a single interval so the sidebar count stays correct on every view.
+  let now = Date.now();
+  let footballClock: ReturnType<typeof setInterval> | null = null;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -445,6 +483,13 @@
     catalogTimer = setInterval(() => {
       if (serverConfig) scheduleCatalogRefresh(0);
     }, 60 * 60 * 1000);
+
+    // Fetch today's fixtures straight away so the sidebar badge is accurate
+    // before the Live Football view is ever opened. The view reuses this
+    // cached result; its Refresh button forces a re-fetch.
+    void loadFootball();
+    // The badge counts live matches, so the clock must tick on every view.
+    setFootballTicker(true);
   });
 
   onDestroy(() => {
@@ -454,6 +499,7 @@
     catalogUnlisten?.();
     clearCatalogRetry();
     if (catalogTimer) clearInterval(catalogTimer);
+    setFootballTicker(false);
     void mpvStop().catch(() => {});
     void embedHide().catch(() => {});
   });
@@ -537,6 +583,120 @@
     const ok = await refreshCatalogData(force);
     if (!ok) scheduleCatalogRefresh();
   }
+
+  // Load today's fixtures once, unless `force` is set (manual Refresh).
+  async function loadFootball(force: boolean = false) {
+    if (footballLoading) return;
+    if (footballLoaded && !force) return;
+    footballLoading = true;
+    footballError = '';
+    try {
+      footballSchedule = await invoke<FootballSchedule>('get_today_football');
+      footballLoaded = true;
+    } catch (e) {
+      footballError = "Failed to load today's matches: " + String(e);
+    } finally {
+      footballLoading = false;
+    }
+  }
+
+  // Kick-off rendered in the viewer's local timezone.
+  function formatKickOff(timestamp: number): string {
+    if (!timestamp) return '--:--';
+    return new Date(timestamp * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  // How long after kick-off a fixture still counts as being in progress.
+  // 90 minutes of regulation plus half-time and stoppage time, rounded up to
+  // two hours. LiveOnSat publishes no status (every `notes` block on the page
+  // is empty), so elapsed time against the kick-off is the only signal we have.
+  const MATCH_LIVE_WINDOW_SECONDS = 2 * 60 * 60;
+
+  // Stable identity for a fixture; used to key the set of live matches.
+  function fixtureKey(fixture: FootballFixture): string {
+    return `${fixture.competition}|${fixture.home}|${fixture.away}|${fixture.timestamp}`;
+  }
+
+  // Keys of every fixture whose two-hour window spans `nowMs`. Takes the clock
+  // as an argument so the reactive statement below tracks it directly - Svelte
+  // cannot see inside a function that reads `now` on its own.
+  function buildLiveFixtureKeys(fixtures: FootballFixture[], nowMs: number): Set<string> {
+    const keys = new Set<string>();
+    const nowSeconds = nowMs / 1000;
+    for (const fixture of fixtures) {
+      if (!fixture.timestamp) continue;
+      const elapsed = nowSeconds - fixture.timestamp;
+      if (elapsed >= 0 && elapsed < MATCH_LIVE_WINDOW_SECONDS) {
+        keys.add(fixtureKey(fixture));
+      }
+    }
+    return keys;
+  }
+
+  // Re-evaluated whenever the schedule or the clock changes.
+  $: liveFixtureKeys = buildLiveFixtureKeys(footballSchedule.fixtures, now);
+
+  // The badge depends on wall-clock time, so the clock needs to tick on every
+  // view, not just this one. Started on mount, stopped on destroy.
+  function setFootballTicker(active: boolean) {
+    if (active && !footballClock) {
+      now = Date.now();
+      footballClock = setInterval(() => {
+        now = Date.now();
+      }, 30 * 1000);
+    } else if (!active && footballClock) {
+      clearInterval(footballClock);
+      footballClock = null;
+    }
+  }
+
+  // Live fixtures are lifted out of their competition group and pinned to the
+  // top of the view, so they need their league spelled out on the row itself.
+  $: liveFixtures = footballSchedule.fixtures
+    .filter((fixture) => liveFixtureKeys.has(fixtureKey(fixture)))
+    .slice()
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  // Everything not currently live, grouped by competition and ordered by each
+  // group's earliest kick-off.
+  $: footballGroups = (() => {
+    const byCompetition = new Map<string, FootballFixture[]>();
+    for (const fixture of footballSchedule.fixtures) {
+      if (liveFixtureKeys.has(fixtureKey(fixture))) continue;
+      const list = byCompetition.get(fixture.competition);
+      if (list) {
+        list.push(fixture);
+      } else {
+        byCompetition.set(fixture.competition, [fixture]);
+      }
+    }
+    const groups: FootballGroup[] = Array.from(byCompetition.entries()).map(
+      ([competition, fixtures]) => ({
+        competition,
+        fixtures: fixtures
+          .slice()
+          .sort((a, b) => a.timestamp - b.timestamp),
+      })
+    );
+    groups.sort(
+      (a, b) => (a.fixtures[0]?.timestamp ?? 0) - (b.fixtures[0]?.timestamp ?? 0)
+    );
+    return groups;
+  })();
+
+  // Live block first (only while something is live), then the league groups.
+  // Kept as one list so both kinds of block share a single template.
+  $: footballSections = [
+    ...(liveFixtures.length
+      ? [{ live: true, competition: 'Live now', fixtures: liveFixtures }]
+      : []),
+    ...footballGroups.map(
+      (group): FootballSection => ({ live: false, ...group })
+    ),
+  ];
 
   function openConfigModal() {
     configForm = serverConfig
@@ -860,6 +1020,7 @@
     seriesSearchActive = false;
     activeView = view;
     activeCategory = category;
+    if (view === 'liveFootball') void loadFootball();
   }
   
   async function toggleFavoriteById(streamId: number) {
@@ -1813,6 +1974,22 @@
         </button>
         <button 
           class="nav-item" 
+          class:active={activeView === 'liveFootball'}
+          on:click={() => switchView('liveFootball')}
+          title="Today's football fixtures and kick-off times"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 7.2l4.4 3.2-1.7 5.3H9.3L7.6 10.4 12 7.2z"></path>
+            <path d="M12 3v4.2M4.6 9.7l3 .9M19.4 9.7l-3 .9M7.2 19.2l2.4-3.5M16.8 19.2l-2.4-3.5"></path>
+          </svg>
+          Live Football
+          {#if liveFixtureKeys.size > 0}
+            <span class="football-nav-count">{liveFixtureKeys.size}</span>
+          {/if}
+        </button>
+        <button 
+          class="nav-item" 
           class:active={activeView === 'favorites'}
           on:click={() => switchView('favorites')}
         >
@@ -1914,6 +2091,8 @@
           Favorite Channels
         {:else if activeView === 'dataDiff'}
           Data Changes
+        {:else if activeView === 'liveFootball'}
+          Live Football
         {:else if isChannelListView(activeView)}
           {channelListLabel} Channels
         {:else if activeView === 'search'}
@@ -1921,7 +2100,7 @@
         {/if}
       </h2>
       <div class="content-actions">
-        {#if activeView !== 'dataDiff'}
+        {#if activeView !== 'dataDiff' && activeView !== 'liveFootball'}
         <div class="search-container">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"></circle>
@@ -2180,6 +2359,98 @@
             </div>
           {/if}
         </div>
+      {:else if activeView === 'liveFootball'}
+        {#if footballLoading}
+          <div class="loading-spinner">
+            <div class="spinner"></div>
+          </div>
+        {:else if footballError}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="15" y1="9" x2="9" y2="15"></line>
+              <line x1="9" y1="9" x2="15" y2="15"></line>
+            </svg>
+            <p>{footballError}</p>
+            <button class="btn btn-primary" on:click={() => void loadFootball(true)}>Retry</button>
+          </div>
+        {:else if footballSections.length === 0}
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 7.2l4.4 3.2-1.7 5.3H9.3L7.6 10.4 12 7.2z"></path>
+              <path d="M12 3v4.2M4.6 9.7l3 .9M19.4 9.7l-3 .9"></path>
+            </svg>
+            <p>No football matches are scheduled for today.</p>
+            <button class="btn btn-secondary" on:click={() => void loadFootball(true)}>Refresh</button>
+          </div>
+        {:else}
+          <div class="football-view">
+            <div class="football-toolbar">
+              <div class="diff-toolbar-info">
+                <span class="diff-status-dot"></span>
+                <div>
+                  <strong>{footballSchedule.fixtures.length} match(es) today</strong>
+                  <small>
+                    {#if footballSchedule.source_updated}
+                      Source updated {footballSchedule.source_updated}
+                    {:else}
+                      Times shown in your local timezone
+                    {/if}
+                  </small>
+                </div>
+              </div>
+              <button
+                class="btn btn-secondary diff-refresh-btn"
+                disabled={footballLoading}
+                on:click={() => void loadFootball(true)}
+              >
+                {footballLoading ? 'Refreshing...' : 'Refresh'}
+              </button>
+            </div>
+
+            {#each footballSections as section, index (section.competition)}
+              <section class="football-group">
+                <h3 class="football-group-title" class:football-live-title={section.live}>
+                  {#if section.live}
+                    <span class="football-live on" aria-hidden="true"></span>
+                    Live now ({section.fixtures.length})
+                  {:else}
+                    {section.competition}
+                  {/if}
+                </h3>
+                <div class="football-list">
+                  {#each section.fixtures as fixture}
+                    {@const isLive = liveFixtureKeys.has(fixtureKey(fixture))}
+                    <div class="football-row" class:live={isLive}>
+                      <span
+                        class="football-live"
+                        class:on={isLive}
+                        role={isLive ? 'img' : undefined}
+                        aria-label={isLive ? 'Live' : undefined}
+                        title={isLive ? 'Live' : undefined}
+                      ></span>
+                      <span class="football-time">{formatKickOff(fixture.timestamp)}</span>
+                      <span class="football-teams">
+                        <span class="football-team home">{fixture.home}</span>
+                        <span class="football-vs">v</span>
+                        <span class="football-team away">{fixture.away}</span>
+                      </span>
+                      {#if section.live}
+                        <!-- Pulled out of its league group, so the league is
+                             spelled out here instead of in a header above. -->
+                        <span class="football-comp">{fixture.competition}</span>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              </section>
+              {#if section.live && index < footballSections.length - 1}
+                <hr class="football-separator" />
+              {/if}
+            {/each}
+          </div>
+        {/if}
       {:else if activeView === 'categories'}
         <div class="category-grid">
           {#each (activeCategory === 'live' ? getFilteredCategories(liveCategories) : 

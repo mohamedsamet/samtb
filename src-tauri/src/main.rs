@@ -1,6 +1,7 @@
 mod api_types;
 mod catalog;
 mod embed;
+mod football;
 mod mpv;
 
 use api_types::*;
@@ -13,7 +14,7 @@ use tauri_plugin_store::StoreExt;
 
 type Result<T> = std::result::Result<T, String>;
 
-const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 /// App version from the crate metadata, exposed to the UI.
 #[tauri::command]
@@ -213,6 +214,12 @@ async fn refresh_catalog(
 #[command]
 async fn load_catalog_data(app: tauri::AppHandle) -> Result<catalog::CatalogView> {
     catalog::load_catalog_data(&app)
+}
+
+/// Today's football fixtures (league, teams, kick-off), scraped from LiveOnSat.
+#[command]
+async fn get_today_football() -> Result<football::FootballSchedule> {
+    football::fetch_schedule().await
 }
 
 #[command]
@@ -826,6 +833,7 @@ pub fn run() {
             load_server_config,
             refresh_catalog,
             load_catalog_data,
+            get_today_football,
             load_favorites,
             save_favorites,
             load_channel_list,
