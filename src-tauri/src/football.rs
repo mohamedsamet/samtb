@@ -1,13 +1,14 @@
 //! Today's football fixtures, scraped from LiveOnSat (liveonsat.com/2day.php).
 //!
-//! LiveOnSat publishes the day's fixtures - kick-off time, league and both
-//! team names - but offers no API, so we parse its HTML instead. The page
-//! repeats one strict block per match:
+//! LiveOnSat publishes the day's fixtures - kick-off time, league, both team
+//! names and the TV channels carrying them - but offers no API, so we parse
+//! its HTML instead. The page repeats one strict block per match:
 //!
 //! ```text
 //! <span class = comp_head>LEAGUE</span>
 //! <div class = fLeft style="width:270px;...">HOME v AWAY</div>
 //! <div class="fLeft_time_live dynamic-time" data-timestamp="1796036400">
+//! <td class=chan_col>&nbsp; <a href="..." class = chan_live_free>CHANNEL</a>
 //! ```
 //!
 //! Parsing therefore uses plain string searches rather than pulling in an
@@ -19,8 +20,20 @@ use serde::Serialize;
 /// The site's "today" page: every fixture on the current calendar day.
 const SCHEDULE_URL: &str = "https://liveonsat.com/2day.php";
 
-/// One fixture. Deliberately minimal: league, both team names and the
-/// absolute kick-off instant. The UI renders names only, without logos.
+/// One channel carrying a fixture, exactly as the site lists it.
+#[derive(Serialize, Clone, Debug)]
+pub struct FootballChannel {
+    pub name: String,
+    /// The site's own classification: `free` (free-to-air), `pay`
+    /// (encrypted/pay TV) or `iptv` (IPTV, cable and streaming).
+    pub kind: String,
+    /// The channel's website when the page links one, otherwise empty.
+    /// LiveOnSat writes `href="#"` for channels without a site.
+    pub url: String,
+}
+
+/// One fixture: league, both team names, the absolute kick-off instant and
+/// the channels showing it. The UI renders names only, without logos.
 #[derive(Serialize, Clone, Debug)]
 pub struct FootballFixture {
     pub competition: String,
@@ -28,6 +41,7 @@ pub struct FootballFixture {
     pub away: String,
     /// Kick-off as Unix seconds (UTC) so the UI can show it in local time.
     pub timestamp: i64,
+    pub channels: Vec<FootballChannel>,
 }
 
 /// Whole-day payload handed to the UI.
@@ -275,6 +289,108 @@ fn fixture_text(block: &str) -> Option<&str> {
     Some(&block[open_end..close_at])
 }
 
+/// Index of the `>` that closes the tag opened at `open`, skipping any `>`
+/// inside a double-quoted attribute value. The channel anchors carry an
+/// `onmouseover` tooltip containing a whole HTML table, so a naive search
+/// would stop in the middle of the attribute.
+fn tag_end(block: &str, open: usize) -> Option<usize> {
+    let bytes = block.as_bytes();
+    let mut quoted = false;
+    for (offset, &byte) in bytes.iter().enumerate().skip(open) {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'>' if !quoted => return Some(offset),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Map the site's `chan_live_*` class onto a short label for the UI.
+fn channel_kind(class: &str) -> &'static str {
+    match class {
+        "chan_live_free" => "free",
+        "chan_live_not_free" => "pay",
+        "chan_live_iptvcable" => "iptv",
+        _ => "other",
+    }
+}
+
+/// Every channel listed for one fixture, in the order the page shows them.
+///
+/// Each sits in its own table cell: `<td class=chan_col>&nbsp; <a href="..."
+/// class = chan_live_free>NAME</a></td>`. A channel with no website of its
+/// own is written as `href="#"`, and names may end in a 📺 marker that only
+/// signals "this one has a link" - both are normalised away here.
+fn channels_in(block: &str) -> Vec<FootballChannel> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(found) = block[cursor..].find("chan_col") {
+        let at = cursor + found;
+        starts.push(at);
+        cursor = at + "chan_col".len();
+    }
+
+    let mut channels: Vec<FootballChannel> = Vec::new();
+
+    for (index, &start) in starts.iter().enumerate() {
+        // Each cell ends at the next channel cell, so an anchor belonging to
+        // a later channel can never be picked up here.
+        let end = starts.get(index + 1).copied().unwrap_or(block.len());
+        let cell = &block[start..end];
+
+        let Some(open) = cell.find("<a ") else {
+            continue;
+        };
+        let Some(close_at) = tag_end(cell, open) else {
+            continue;
+        };
+        let Some(close) = cell[close_at..].find("</a>").map(|at| close_at + at) else {
+            continue;
+        };
+
+        let attrs = &cell[open + 3..close_at];
+        let kind = match attrs.find("chan_live_") {
+            Some(at) => {
+                let rest = &attrs[at + "chan_live_".len()..];
+                let class: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                channel_kind(&format!("chan_live_{class}"))
+            }
+            None => "other",
+        };
+
+        // `href="..."`; LiveOnSat writes `#` for channels without a site.
+        let url = attrs
+            .find("href=\"")
+            .and_then(|at| {
+                let value = &attrs[at + 6..];
+                let end = value.find('"')?;
+                Some(value[..end].to_string())
+            })
+            .map(|raw| decode_entities(&raw).trim().to_string())
+            .filter(|raw| !raw.is_empty() && raw != "#")
+            .unwrap_or_default();
+
+        let raw_name = &cell[close_at + 1..close];
+        let name = normalize_ws(&decode_entities(raw_name)).replace('\u{1F4FA}', "");
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+
+        channels.push(FootballChannel {
+            name,
+            kind: kind.to_string(),
+            url,
+        });
+    }
+
+    channels
+}
+
 /// Read the absolute kick-off out of `data-timestamp="..."`, defaulting to 0.
 fn kick_off(block: &str) -> i64 {
     let Some(marker) = block.find("data-timestamp") else {
@@ -330,6 +446,7 @@ pub fn parse_schedule(html: &str) -> Result<FootballSchedule, String> {
             home,
             away,
             timestamp: kick_off(block),
+            channels: channels_in(block),
         });
     }
 
@@ -444,6 +561,65 @@ mod tests {
     fn errors_when_the_layout_changes() {
         let err = parse_schedule("<html><body>nothing here</body></html>").unwrap_err();
         assert!(err.contains("No fixtures found"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn reads_the_channels_listed_on_a_fixture() {
+        let schedule = parse_schedule(&full_page()).expect("page should parse");
+        let channels = &schedule.fixtures[0].channels;
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].name, "Arena M1 Premium MKD HD");
+        // `href="#"` means the site has no page for this channel.
+        assert_eq!(channels[0].url, "");
+        assert_eq!(channels[0].kind, "pay");
+    }
+
+    #[test]
+    fn reads_channel_kind_and_website() {
+        let block = BLOCK
+            .replace("chan_live_not_free", "chan_live_free")
+            .replace("href=\"#\"", "href=\"https://example.com/live\"");
+        let schedule = parse_schedule(&block).expect("page should parse");
+        let channel = &schedule.fixtures[0].channels[0];
+        assert_eq!(channel.kind, "free");
+        assert_eq!(channel.url, "https://example.com/live");
+    }
+
+    #[test]
+    fn reads_every_channel_of_a_fixture_in_page_order() {
+        // Two more channels appended to the same fixture's list. The second
+        // carries a website and a 📺 marker; the third has a `>` inside its
+        // tooltip, which the tag scan must not mistake for the tag end.
+        let extra = r##"<table border="0"><tr><td class=chan_col>&nbsp; <a href="https://two.example/"  class = chan_live_iptvcable onclick="return false;" onmouseover="return overlib('<table border=&quot;0&quot;> <tr><td>x</td></tr>',CAPTION, 'Second');" onmouseout="return nd();">Second Channel 📺 </a></td></tr></table>
+       <table border="0"><tr><td class=chan_col>&nbsp; <a href="#"  class = chan_live_free onclick="return false;" onmouseover="return overlib('x>y',CAPTION, 'Third');" onmouseout="return nd();">Third Channel </a></td></tr></table>"##;
+        let page = BLOCK.replace(
+            "Arena M1 Premium MKD HD </a></td></tr></table>",
+            &format!("Arena M1 Premium MKD HD </a></td></tr></table>{extra}"),
+        );
+        let schedule = parse_schedule(&page).expect("page should parse");
+        let channels = &schedule.fixtures[0].channels;
+        assert_eq!(channels.len(), 3, "expected all three channels, got {channels:?}");
+        assert_eq!(channels[0].name, "Arena M1 Premium MKD HD");
+        assert_eq!(channels[1].name, "Second Channel");
+        assert_eq!(channels[1].kind, "iptv");
+        assert_eq!(channels[1].url, "https://two.example/");
+        assert_eq!(channels[2].name, "Third Channel");
+        assert_eq!(channels[2].kind, "free");
+        assert_eq!(channels[2].url, "");
+    }
+
+    #[test]
+    fn stops_the_tag_scan_outside_quoted_attributes() {
+        // The tooltip holds a whole HTML table, `>` included, inside a quoted
+        // attribute. The tag must be found at its real end, not inside it.
+        let html = "<a href=\"#\" title=\"a > b </td>\">Channel</a>";
+        let open = html.find("<a ").expect("anchor should be there");
+        let end = tag_end(html, open).expect("tag should close");
+        assert_eq!(&html[end..end + 1], ">");
+        assert_eq!(&html[end + 1..], "Channel</a>");
+
+        // An unterminated tag is reported rather than guessed at.
+        assert!(tag_end("<a href=\"unterminated", 0).is_none());
     }
 
     /// Fetches the real page; run manually with:

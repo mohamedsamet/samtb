@@ -1965,12 +1965,20 @@ body {
   flex-direction: column;
 }
 
+/* Rows are buttons: the whole line opens the match's channel list. */
 .football-row {
   display: flex;
   align-items: center;
   gap: 16px;
+  width: 100%;
   padding: 11px 18px;
+  background: none;
+  border: none;
   border-bottom: 1px solid var(--border);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .football-row:last-child {
@@ -2024,9 +2032,18 @@ body {
   background: rgba(255, 59, 48, 0.1);
 }
 
+/* Right-hand side of a row: league (live rows only), channel count and the
+   chevron that says the row opens something. */
+.football-rowmeta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
 /* League for a live match, which has been lifted out of its own group. */
 .football-comp {
-  margin-left: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2034,6 +2051,197 @@ body {
   text-align: right;
   font-size: 0.78rem;
   color: var(--text-secondary);
+}
+
+/* How many channels LiveOnSat lists for the match. */
+.football-chcount {
+  flex-shrink: 0;
+  min-width: 26px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 0.7rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+.football-chevron {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+  opacity: 0.55;
+}
+
+.football-row:hover .football-chevron,
+.football-row:focus-visible .football-chevron {
+  opacity: 1;
+}
+
+.football-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Channel list for one match. */
+.football-channels-modal {
+  max-width: 560px;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.football-channels-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 4px;
+}
+
+.football-channels-head .modal-title {
+  margin-bottom: 6px;
+}
+
+.football-channels-sub {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.football-channels-dot {
+  margin: 0 4px;
+}
+
+.football-channels-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  color: #ff6b6b;
+  font-weight: 600;
+}
+
+.football-channels-close {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.football-channels-close svg {
+  width: 16px;
+  height: 16px;
+}
+
+.football-channels-close:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.football-channels-count {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.football-channels-empty {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  padding: 18px 0;
+}
+
+.football-channels-list {
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.football-channel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.football-channel:last-child {
+  border-bottom: none;
+}
+
+.football-channel-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+}
+
+.football-channel-kind {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.football-channel-kind.free {
+  background: rgba(52, 199, 89, 0.16);
+  color: #34c759;
+}
+
+.football-channel-kind.pay {
+  background: rgba(255, 149, 0, 0.16);
+  color: #ff9500;
+}
+
+.football-channel-kind.iptv {
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+}
+
+.football-channel-kind.other {
+  background: rgba(127, 127, 127, 0.18);
+  color: var(--text-secondary);
+}
+
+.football-channel-open {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.football-channel-open svg {
+  width: 14px;
+  height: 14px;
+}
+
+.football-channel-open:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
 }
 
 /* Sidebar badge: number of matches in progress right now. Mirrors

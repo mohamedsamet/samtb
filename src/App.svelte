@@ -3,6 +3,7 @@
   import Hls from 'hls.js';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import { openUrl } from '@tauri-apps/plugin-opener';
   import {
     emptyMpvState,
     listenMpvEvents,
@@ -161,12 +162,21 @@
   type DataDiffTab = 'channels' | 'movies' | 'series';
 
   // Live Football: today's fixtures scraped from LiveOnSat (mirror football.rs).
+  interface FootballChannel {
+    name: string;
+    /** The site's own classification: free-to-air, pay TV or IPTV/cable. */
+    kind: 'free' | 'pay' | 'iptv' | 'other';
+    /** Channel website, empty when LiveOnSat has none to link. */
+    url: string;
+  }
+
   interface FootballFixture {
     competition: string;
     home: string;
     away: string;
     /** Kick-off as Unix seconds (UTC). */
     timestamp: number;
+    channels: FootballChannel[];
   }
 
   interface FootballSchedule {
@@ -313,6 +323,8 @@
   // a single interval so the sidebar count stays correct on every view.
   let now = Date.now();
   let footballClock: ReturnType<typeof setInterval> | null = null;
+  // The fixture whose channel list is open in the modal.
+  let selectedFixture: FootballFixture | null = null;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -638,6 +650,33 @@
 
   // Re-evaluated whenever the schedule or the clock changes.
   $: liveFixtureKeys = buildLiveFixtureKeys(footballSchedule.fixtures, now);
+
+  // Short label for a channel's classification, shown as a badge in the
+  // channel list.
+  function channelKindLabel(kind: FootballChannel['kind']): string {
+    switch (kind) {
+      case 'free':
+        return 'Free';
+      case 'pay':
+        return 'Pay TV';
+      case 'iptv':
+        return 'IPTV';
+      default:
+        return 'Other';
+    }
+  }
+
+  // Open the channel list for a fixture, or close it.
+  function selectFixture(fixture: FootballFixture | null) {
+    selectedFixture = fixture;
+  }
+
+  // Move focus into the dialog when it opens, so Escape and Tab start from
+  // the modal rather than from whatever row was clicked behind it.
+  function focusOnMount(node: HTMLElement) {
+    node.focus();
+    return {};
+  }
 
   // The badge depends on wall-clock time, so the clock needs to tick on every
   // view, not just this one. Started on mount, stopped on destroy.
@@ -1241,6 +1280,12 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
+    // The channel list is a modal, so Escape dismisses it first.
+    if (e.key === 'Escape' && selectedFixture) {
+      selectedFixture = null;
+      return;
+    }
+
     if (e.key === 'Escape' && showPlayer && mpvRuntime.fullscreen) {
       void mpvToggleFullscreen();
     }
@@ -2422,7 +2467,12 @@
                 <div class="football-list">
                   {#each section.fixtures as fixture}
                     {@const isLive = liveFixtureKeys.has(fixtureKey(fixture))}
-                    <div class="football-row" class:live={isLive}>
+                    <button
+                      type="button"
+                      class="football-row"
+                      class:live={isLive}
+                      on:click={() => selectFixture(fixture)}
+                    >
                       <span
                         class="football-live"
                         class:on={isLive}
@@ -2436,12 +2486,20 @@
                         <span class="football-vs">v</span>
                         <span class="football-team away">{fixture.away}</span>
                       </span>
-                      {#if section.live}
-                        <!-- Pulled out of its league group, so the league is
-                             spelled out here instead of in a header above. -->
-                        <span class="football-comp">{fixture.competition}</span>
-                      {/if}
-                    </div>
+                      <span class="football-rowmeta">
+                        {#if section.live}
+                          <!-- Pulled out of its league group, so the league is
+                               spelled out here instead of in a header above. -->
+                          <span class="football-comp">{fixture.competition}</span>
+                        {/if}
+                        <span class="football-chcount" title="{fixture.channels.length} channel(s)">
+                          {fixture.channels.length}
+                        </span>
+                        <svg class="football-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                          <polyline points="9 18 15 12 9 6"></polyline>
+                        </svg>
+                      </span>
+                    </button>
                   {/each}
                 </div>
               </section>
@@ -2839,6 +2897,95 @@
       <div class="modal-actions">
         <button class="btn btn-secondary" on:click={() => showConfigModal = false}>Cancel</button>
         <button class="btn btn-primary" on:click={saveConfig}>Save & Connect</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- Fixture channels: the LiveOnSat list for one match -->
+{#if selectedFixture}
+  <div
+    class="modal-overlay"
+    role="presentation"
+    on:click={(e) => {
+      // Only a click on the backdrop itself dismisses; clicks inside the
+      // dialog bubble up to here and must not close it.
+      if (e.target === e.currentTarget) selectedFixture = null;
+    }}
+  >
+    <div
+      class="modal football-channels-modal"
+      use:focusOnMount
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      aria-label="Channels showing {selectedFixture.home} v {selectedFixture.away}"
+    >
+      <div class="football-channels-head">
+        <div>
+          <h3 class="modal-title">
+            {selectedFixture.home}
+            <span class="football-vs">v</span>
+            {selectedFixture.away}
+          </h3>
+          <p class="football-channels-sub">
+            {selectedFixture.competition}
+            <span class="football-channels-dot">·</span>
+            {formatKickOff(selectedFixture.timestamp)}
+            {#if liveFixtureKeys.has(fixtureKey(selectedFixture))}
+              <span class="football-channels-live">
+                <span class="football-live on"></span>
+                Live
+              </span>
+            {/if}
+          </p>
+        </div>
+        <button
+          class="football-channels-close"
+          on:click={() => (selectedFixture = null)}
+          aria-label="Close"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      {#if selectedFixture.channels.length === 0}
+        <p class="football-channels-empty">No channels listed for this match.</p>
+      {:else}
+        <p class="football-channels-count">
+          {selectedFixture.channels.length} channel(s) listed by LiveOnSat
+        </p>
+        <div class="football-channels-list">
+          {#each selectedFixture.channels as channel, index (index)}
+            <div class="football-channel">
+              <span class="football-channel-name">{channel.name}</span>
+              <span class="football-channel-kind {channel.kind}">
+                {channelKindLabel(channel.kind)}
+              </span>
+              {#if channel.url}
+                <button
+                  class="football-channel-open"
+                  on:click={() => void openUrl(channel.url)}
+                  title="Open {channel.name} website"
+                  aria-label="Open {channel.name} website"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                    <polyline points="15 3 21 3 21 9"></polyline>
+                    <line x1="10" y1="14" x2="21" y2="3"></line>
+                  </svg>
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="modal-actions">
+        <button class="btn btn-secondary" on:click={() => (selectedFixture = null)}>Close</button>
       </div>
     </div>
   </div>
