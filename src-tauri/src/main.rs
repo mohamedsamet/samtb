@@ -1,9 +1,9 @@
 mod api_types;
 mod catalog;
 mod embed;
-mod football;
 mod matcher;
 mod mpv;
+mod schedule;
 
 use api_types::*;
 use serde::de::DeserializeOwned;
@@ -219,8 +219,15 @@ async fn load_catalog_data(app: tauri::AppHandle) -> Result<catalog::CatalogView
 
 /// Today's football fixtures (league, teams, kick-off), scraped from LiveOnSat.
 #[command]
-async fn get_today_football() -> Result<football::FootballSchedule> {
-    football::fetch_schedule().await
+async fn get_today_football() -> Result<schedule::Schedule> {
+    schedule::fetch_schedule(schedule::FOOTBALL_URL).await
+}
+
+/// NBA fixtures, scraped from LiveOnSat. The page covers several weeks; the UI
+/// keeps today and tomorrow in the viewer's timezone.
+#[command]
+async fn get_nba_schedule() -> Result<schedule::Schedule> {
+    schedule::fetch_schedule(schedule::NBA_URL).await
 }
 
 #[command]
@@ -836,6 +843,7 @@ pub fn run() {
             refresh_catalog,
             load_catalog_data,
             get_today_football,
+            get_nba_schedule,
             matcher::set_matcher_streams,
             matcher::match_fixture_channels,
             load_favorites,
