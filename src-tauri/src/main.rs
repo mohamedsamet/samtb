@@ -2,6 +2,7 @@ mod api_types;
 mod catalog;
 mod embed;
 mod football;
+mod matcher;
 mod mpv;
 
 use api_types::*;
@@ -805,6 +806,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(None::<TranscodeServer>)))
         .manage(mpv::MpvState::default())
         .manage(catalog::RefreshLock(tokio::sync::Mutex::new(())))
+        .manage(matcher::MatcherCache::default())
         .setup(|app| {
             // Wait a minute before the first check so it does not compete with
             // the burst of requests the UI makes while loading; check hourly
@@ -834,6 +836,8 @@ pub fn run() {
             refresh_catalog,
             load_catalog_data,
             get_today_football,
+            matcher::set_matcher_streams,
+            matcher::match_fixture_channels,
             load_favorites,
             save_favorites,
             load_channel_list,

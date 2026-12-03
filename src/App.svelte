@@ -184,6 +184,18 @@
     source_updated: string;
   }
 
+  // A probable hit of the diffuser matcher: one of our own live channels that
+  // likely carries the LiveOnSat channel. `quality` is the best tier found in
+  // the channel name (`fhd` first when several feeds tie).
+  interface ChannelMatch {
+    stream_id: number;
+    name: string;
+    stream_icon?: string | null;
+    /** Confidence in 0..1, best first. */
+    score: number;
+    quality: string;
+  }
+
   interface FootballGroup {
     competition: string;
     fixtures: FootballFixture[];
@@ -325,6 +337,16 @@
   let footballClock: ReturnType<typeof setInterval> | null = null;
   // The fixture whose channel list is open in the modal.
   let selectedFixture: FootballFixture | null = null;
+  // Probable stream matches per channel of `selectedFixture`, index-aligned
+  // with `selectedFixture.channels`. Only filled for live fixtures; empty
+  // means "no playable match" (or still loading).
+  let fixtureMatches: ChannelMatch[][] = [];
+  let fixtureMatchLoading = false;
+  // Bumped on every open/close so a late response cannot paint a closed modal.
+  let fixtureMatchToken = 0;
+  // The Rust side caches the match index; it has to be rebuilt whenever the
+  // stream list changes (startup, server switch).
+  let matcherReady = false;
   
   // Favorites are stored by stream_id and persisted on the Rust side
   let favorites: Favorite[] = [];
@@ -666,9 +688,60 @@
     }
   }
 
-  // Open the channel list for a fixture, or close it.
+  // Open the channel list for a fixture, or close it. Live fixtures get their
+  // diffuser names matched against our channel list so the modal can offer
+  // playable streams; upcoming ones only show the website links.
   function selectFixture(fixture: FootballFixture | null) {
     selectedFixture = fixture;
+    fixtureMatchToken += 1;
+    fixtureMatches = [];
+    fixtureMatchLoading = false;
+    if (fixture && liveFixtureKeys.has(fixtureKey(fixture)) && fixture.channels.length > 0) {
+      void loadFixtureMatches(fixture, fixtureMatchToken);
+    }
+  }
+
+  // Run the backend matcher over every diffuser name of the open fixture.
+  // The channel list is loaded (once) and the index warmed if needed, so the
+  // first modal open pays the cost and later ones are a single round trip.
+  async function loadFixtureMatches(fixture: FootballFixture, token: number) {
+    fixtureMatchLoading = true;
+    try {
+      if (!allLiveStreams.length) await loadAllLiveStreams();
+      if (!allLiveStreams.length) throw new Error('channel list unavailable');
+      if (!matcherReady) {
+        await invoke('set_matcher_streams', { streams: allLiveStreams });
+        matcherReady = true;
+      }
+      const names = fixture.channels.map((channel) => channel.name);
+      const matches = await invoke<ChannelMatch[][]>('match_fixture_channels', { names });
+      // Ignore stale answers: another fixture was opened meanwhile.
+      if (token !== fixtureMatchToken || selectedFixture !== fixture) return;
+      fixtureMatches = matches;
+    } catch (e) {
+      console.error('Failed to match fixture channels:', e);
+      if (token === fixtureMatchToken) fixtureMatches = [];
+    } finally {
+      if (token === fixtureMatchToken) fixtureMatchLoading = false;
+    }
+  }
+
+  // Streams behind the proposed matches of one diffuser, in proposal order
+  // (FHD first), so channel up/down cycles through the fixture's feeds only.
+  function fixtureMatchStreams(channelIndex: number): Stream[] {
+    const matches = fixtureMatches[channelIndex];
+    if (!matches?.length) return [];
+    const byId = new Map(allLiveStreams.map((stream) => [stream.stream_id, stream]));
+    return matches
+      .map((match) => byId.get(match.stream_id))
+      .filter((stream): stream is Stream => stream !== undefined);
+  }
+
+  // Play one proposed match from the fixture modal.
+  function playFixtureMatch(channelIndex: number, match: ChannelMatch) {
+    const stream = allLiveStreams.find((s) => s.stream_id === match.stream_id);
+    if (!stream) return;
+    void playLiveStream(stream, fixtureMatchStreams(channelIndex));
   }
 
   // Move focus into the dialog when it opens, so Escape and Tab start from
@@ -990,18 +1063,29 @@
     lastSearchActive = isSearching;
   }
   
-  async function loadAllLiveStreams() {
-    if (!serverConfig || searchLoading) return;
+  // In-flight load, shared so concurrent callers (search focus + fixture
+  // modal) await the same request instead of racing each other.
+  let allLiveStreamsLoad: Promise<void> | null = null;
+
+  function loadAllLiveStreams(): Promise<void> {
+    if (!serverConfig) return Promise.resolve();
+    if (allLiveStreamsLoad) return allLiveStreamsLoad;
     searchLoading = true;
     searchLoadError = '';
-    try {
-      allLiveStreams = await invoke<Stream[]>('get_all_live_streams', { config: serverConfig });
-    } catch (e) {
-      searchLoadError = 'Failed to load channels: ' + String(e);
-      console.error('Failed to load all live streams for search:', e);
-    } finally {
-      searchLoading = false;
-    }
+    allLiveStreamsLoad = (async () => {
+      try {
+        allLiveStreams = await invoke<Stream[]>('get_all_live_streams', { config: serverConfig });
+        // New list: the Rust match index must be rebuilt before the next query.
+        matcherReady = false;
+      } catch (e) {
+        searchLoadError = 'Failed to load channels: ' + String(e);
+        console.error('Failed to load all live streams for search:', e);
+      } finally {
+        searchLoading = false;
+        allLiveStreamsLoad = null;
+      }
+    })();
+    return allLiveStreamsLoad;
   }
 
   async function loadAllVodStreams() {
@@ -2962,6 +3046,37 @@
           {#each selectedFixture.channels as channel, index (index)}
             <div class="football-channel">
               <span class="football-channel-name">{channel.name}</span>
+              {#if fixtureMatchLoading}
+                <span class="football-channel-matches loading" aria-hidden="true">
+                  <span class="football-channel-match-dot"></span>
+                </span>
+              {:else if fixtureMatches[index]?.length}
+                <!-- Probable streams from our own list; FHD first. Click plays. -->
+                <span
+                  class="football-channel-matches"
+                  role="group"
+                  aria-label="Playable streams for {channel.name}"
+                >
+                  {#each fixtureMatches[index] as match, matchIndex (match.stream_id)}
+                    <button
+                      class="football-channel-match"
+                      class:first={matchIndex === 0}
+                      class:fhd={match.quality === 'fhd'}
+                      on:click={() => playFixtureMatch(index, match)}
+                      title="Play {match.name} ({match.quality.toUpperCase()})"
+                      aria-label="Play {match.name}"
+                    >
+                      {#if match.stream_icon}
+                        <img src={match.stream_icon} alt="" loading="lazy" />
+                      {:else}
+                        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <polygon points="8 5 20 12 8 19 8 5"></polygon>
+                        </svg>
+                      {/if}
+                    </button>
+                  {/each}
+                </span>
+              {/if}
               <span class="football-channel-kind {channel.kind}">
                 {channelKindLabel(channel.kind)}
               </span>
