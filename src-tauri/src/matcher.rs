@@ -32,8 +32,9 @@ use unicode_normalization::UnicodeNormalization;
 
 /// Minimum confidence (0..1) for a channel to be proposed.
 const MIN_SCORE: f32 = 0.5;
-/// Maximum proposals returned per diffuser name.
-const MAX_MATCHES: usize = 5;
+/// Maximum proposals returned per diffuser name. Two: the modal renders one
+/// icon per proposal, and more than a couple of guesses just adds noise.
+const MAX_MATCHES: usize = 2;
 
 /// Words that carry no identity: quality tags, generic suffixes and the
 /// site's classification words. Removed from both sides before scoring
@@ -773,7 +774,8 @@ mod tests {
     fn fhd_wins_over_hd_on_equal_confidence() {
         let idx = index(&["DAZN 1 HD", "DAZN 1 FHD", "DAZN 1 SD"]);
         let hits = idx.query("DAZN 1");
-        assert_eq!(hits.len(), 3);
+        // At most two proposals: FHD first, then the next best tier.
+        assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "DAZN 1 FHD");
         assert_eq!(hits[0].quality, "fhd");
         assert_eq!(hits[1].name, "DAZN 1 HD");
