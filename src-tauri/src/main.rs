@@ -396,8 +396,8 @@ async fn get_stream_url(config: ServerConfig, stream_id: i32, extension: String)
 }
 
 /// Quick health check for live streams. Returns only stream IDs that respond
-/// with HTTP 2xx/3xx to a HEAD request within a short timeout. Filters out
-/// broken/offline channels before the UI shows them.
+/// with HTTP 2xx/3xx to a GET request (with Range header for minimal data)
+/// within a short timeout. Filters out broken/offline channels before the UI shows them.
 #[command]
 async fn check_streams_health(config: ServerConfig, stream_ids: Vec<i32>) -> Result<Vec<i32>> {
     let base = normalize_base_url(&config.url)?;
@@ -412,12 +412,18 @@ async fn check_streams_health(config: ServerConfig, stream_ids: Vec<i32>) -> Res
     let mut healthy = Vec::new();
     for id in stream_ids {
         let url = format!("{}/live/{}/{}/{}.m3u8", base, user, pass, id);
-        match client.head(&url).send().await {
+        // Use GET with Range to fetch only the first 1KB - more compatible than HEAD
+        match client
+            .get(&url)
+            .header("Range", "bytes=0-1023")
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() || resp.status().is_redirection() => {
                 healthy.push(id);
             }
             Ok(_) => {
-                // Non-success status: skip
+                // Non-success status (4xx, 5xx): skip
             }
             Err(_) => {
                 // Timeout or network error: skip
