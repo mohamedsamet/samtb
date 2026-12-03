@@ -24,6 +24,10 @@ urlencoding = "2.1"
 base64 = "0.22"
 thiserror = "1.0"
 raw-window-handle = "0.6"
+# Accent folding for the diffuser matcher (football.rs channels vs our list).
+unicode-normalization = "0.1"
+# Bounded edit-distance for fuzzy token matching in the same matcher.
+strsim = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

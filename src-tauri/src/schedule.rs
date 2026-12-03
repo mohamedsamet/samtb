@@ -1,8 +1,9 @@
-//! Today's football fixtures, scraped from LiveOnSat (liveonsat.com/2day.php).
+//! Fixtures scraped from LiveOnSat (liveonsat.com).
 //!
-//! LiveOnSat publishes the day's fixtures - kick-off time, league, both team
-//! names and the TV channels carrying them - but offers no API, so we parse
-//! its HTML instead. The page repeats one strict block per match:
+//! LiveOnSat publishes each sport's schedule - kick-off time, competition,
+//! both team names and the TV channels carrying them - but offers no API, so
+//! we parse its HTML instead. Every sport uses the same page template and
+//! repeats one strict block per match:
 //!
 //! ```text
 //! <span class = comp_head>LEAGUE</span>
@@ -17,12 +18,16 @@
 
 use serde::Serialize;
 
-/// The site's "today" page: every fixture on the current calendar day.
-const SCHEDULE_URL: &str = "https://liveonsat.com/2day.php";
+/// Football's rolling page: every fixture on the current calendar day.
+pub const FOOTBALL_URL: &str = "https://liveonsat.com/2day.php";
+
+/// NBA's page. Unlike the football one it lists several weeks of games, so the
+/// UI trims it down to today and tomorrow in the viewer's timezone.
+pub const NBA_URL: &str = "https://liveonsat.com/usa-nba-basketball.php";
 
 /// One channel carrying a fixture, exactly as the site lists it.
 #[derive(Serialize, Clone, Debug)]
-pub struct FootballChannel {
+pub struct ScheduleChannel {
     pub name: String,
     /// The site's own classification: `free` (free-to-air), `pay`
     /// (encrypted/pay TV) or `iptv` (IPTV, cable and streaming).
@@ -35,26 +40,26 @@ pub struct FootballChannel {
 /// One fixture: league, both team names, the absolute kick-off instant and
 /// the channels showing it. The UI renders names only, without logos.
 #[derive(Serialize, Clone, Debug)]
-pub struct FootballFixture {
+pub struct Fixture {
     pub competition: String,
     pub home: String,
     pub away: String,
     /// Kick-off as Unix seconds (UTC) so the UI can show it in local time.
     pub timestamp: i64,
-    pub channels: Vec<FootballChannel>,
+    pub channels: Vec<ScheduleChannel>,
 }
 
-/// Whole-day payload handed to the UI.
+/// Whole-page payload handed to the UI.
 #[derive(Serialize, Clone, Debug)]
-pub struct FootballSchedule {
-    pub fixtures: Vec<FootballFixture>,
+pub struct Schedule {
+    pub fixtures: Vec<Fixture>,
     /// The site's own "last updated" stamp, e.g. "Mon 30/11/2026 8:13 PM (GMT +01:00)".
     pub source_updated: String,
 }
 
-/// Fetch and parse today's fixtures.
-pub async fn fetch_schedule() -> Result<FootballSchedule, String> {
-    let html = fetch_html(SCHEDULE_URL).await?;
+/// Fetch and parse the fixtures published at `url`.
+pub async fn fetch_schedule(url: &str) -> Result<Schedule, String> {
+    let html = fetch_html(url).await?;
     parse_schedule(&html)
 }
 
@@ -88,7 +93,7 @@ async fn fetch_html(url: &str) -> Result<String, String> {
         {
             Ok(resp) => resp,
             Err(e) => {
-                last_error = format!("Network error while fetching today's fixtures: {}", e);
+                last_error = format!("Network error while fetching the fixture page: {}", e);
                 continue;
             }
         };
@@ -322,7 +327,7 @@ fn channel_kind(class: &str) -> &'static str {
 /// class = chan_live_free>NAME</a></td>`. A channel with no website of its
 /// own is written as `href="#"`, and names may end in a 📺 marker that only
 /// signals "this one has a link" - both are normalised away here.
-fn channels_in(block: &str) -> Vec<FootballChannel> {
+fn channels_in(block: &str) -> Vec<ScheduleChannel> {
     let mut starts: Vec<usize> = Vec::new();
     let mut cursor = 0usize;
     while let Some(found) = block[cursor..].find("chan_col") {
@@ -331,7 +336,7 @@ fn channels_in(block: &str) -> Vec<FootballChannel> {
         cursor = at + "chan_col".len();
     }
 
-    let mut channels: Vec<FootballChannel> = Vec::new();
+    let mut channels: Vec<ScheduleChannel> = Vec::new();
 
     for (index, &start) in starts.iter().enumerate() {
         // Each cell ends at the next channel cell, so an anchor belonging to
@@ -381,7 +386,7 @@ fn channels_in(block: &str) -> Vec<FootballChannel> {
             continue;
         }
 
-        channels.push(FootballChannel {
+        channels.push(ScheduleChannel {
             name,
             kind: kind.to_string(),
             url,
@@ -405,8 +410,8 @@ fn kick_off(block: &str) -> i64 {
     digits.parse().unwrap_or(0)
 }
 
-/// Parse the whole page into today's fixtures.
-pub fn parse_schedule(html: &str) -> Result<FootballSchedule, String> {
+/// Parse a LiveOnSat page into its fixtures.
+pub fn parse_schedule(html: &str) -> Result<Schedule, String> {
     let mut marks: Vec<usize> = Vec::new();
     let mut cursor = 0usize;
     while let Some(found) = html[cursor..].find("comp_head") {
@@ -415,7 +420,7 @@ pub fn parse_schedule(html: &str) -> Result<FootballSchedule, String> {
         cursor = at + "comp_head".len();
     }
 
-    let mut fixtures: Vec<FootballFixture> = Vec::new();
+    let mut fixtures: Vec<Fixture> = Vec::new();
 
     for (index, &start) in marks.iter().enumerate() {
         // Each block runs until the next competition header.
@@ -441,7 +446,7 @@ pub fn parse_schedule(html: &str) -> Result<FootballSchedule, String> {
             continue;
         }
 
-        fixtures.push(FootballFixture {
+        fixtures.push(Fixture {
             competition,
             home,
             away,
@@ -473,7 +478,7 @@ pub fn parse_schedule(html: &str) -> Result<FootballSchedule, String> {
         })
         .unwrap_or_default();
 
-    Ok(FootballSchedule {
+    Ok(Schedule {
         fixtures,
         source_updated,
     })
@@ -532,14 +537,23 @@ mod tests {
     #[test]
     fn reads_the_source_updated_stamp() {
         let schedule = parse_schedule(&full_page()).expect("page should parse");
-        assert_eq!(schedule.source_updated, "Mon 30/11/2026 8:13 PM (GMT +01:00)");
+        assert_eq!(
+            schedule.source_updated,
+            "Mon 30/11/2026 8:13 PM (GMT +01:00)"
+        );
     }
 
     #[test]
     fn orders_fixtures_by_kick_off() {
         // Two blocks with a later kick-off listed first.
-        let later = BLOCK.replace("data-timestamp=\"1796067900\"", "data-timestamp=\"1796075100\"");
-        let page = format!("{}<div><span class = comp_head>Polish Ekstraklasa - Week 16</span></div>{later}", BLOCK);
+        let later = BLOCK.replace(
+            "data-timestamp=\"1796067900\"",
+            "data-timestamp=\"1796075100\"",
+        );
+        let page = format!(
+            "{}<div><span class = comp_head>Polish Ekstraklasa - Week 16</span></div>{later}",
+            BLOCK
+        );
         let schedule = parse_schedule(&page).expect("page should parse");
         assert_eq!(schedule.fixtures.len(), 2);
         let times: Vec<i64> = schedule.fixtures.iter().map(|f| f.timestamp).collect();
@@ -598,7 +612,11 @@ mod tests {
         );
         let schedule = parse_schedule(&page).expect("page should parse");
         let channels = &schedule.fixtures[0].channels;
-        assert_eq!(channels.len(), 3, "expected all three channels, got {channels:?}");
+        assert_eq!(
+            channels.len(),
+            3,
+            "expected all three channels, got {channels:?}"
+        );
         assert_eq!(channels[0].name, "Arena M1 Premium MKD HD");
         assert_eq!(channels[1].name, "Second Channel");
         assert_eq!(channels[1].kind, "iptv");
@@ -622,12 +640,59 @@ mod tests {
         assert!(tag_end("<a href=\"unterminated", 0).is_none());
     }
 
+    /// A verbatim slice of the NBA page: same template, basketball content,
+    /// and a `time_head` day header in front of the competition block.
+    const NBA_BLOCK: &str = r##"<div class=floatAndClearL><h2 class = time_head>Thursday, 3rd  December</h2></div> <!-- time_head -->         <div><span class = comp_head>NBA Regular Season</span></div>
+       <div class = blockfix >                <!-- block 1-->
+    <div class=fix>                 <!-- around fixture and notes 2-->
+          <div class=fix_text>               <!-- around fixture text 3-->
+              <div class = imgCenter><span><img src="../img/cs_flag/assocnba.gif"></span></div>
+              <div class = fLeft style="width:270px;text-align:center;background-color:#ffd379;color:#800000;font-size:10pt;font-family:Tahoma, Geneva, sans-serif">Philadelphia 76ers v Denver Nuggets</div>
+              <div class = imgCenter><img src="../img/cs_flag/assocnba.gif"></div>
+    </div>                  <!-- around fixture text 3 ENDS-->
+        <div class=notes></div>
+     </div>                  <!-- around fixture and notes 2 ENDS-->
+
+            <div class = fLeft>                <!-- around all of channel types 2-->     <div>             <!-- around channel type group 3-->
+     <div class="fLeft_time_live dynamic-time" data-timestamp="1796256000">
+      <!-- around icon 4-->
+         ST: 01:00
+       </div>           <!-- around icon 4 ENDS-->        <div class = fLeft_live>       <!-- around all tables of a channel type 4-->       <table border="0" cellspacing="0" cellpadding="0"><tr><td class=chan_col>&nbsp; <a href="#"  class = chan_live_not_free onclick="return false;" onmouseover="return overlib('<table border=&quot;0&quot; cellspacing=&quot;2&quot;> <tr><td class=pos_col>13.0&deg;e</td><td class=rest_col>Hotbird 13F</td></tr></table>',CAPTION, 'NBA TV HD &nbsp;&ndash;&nbsp;2026-12-03 01:00:00');" onmouseout="return nd();">NBA TV HD </a></td><td width = 0></td>
+                    </tr></table>
+        </div>
+     </div>
+    </div>
+"##;
+
+    #[test]
+    fn parses_a_basketball_page_with_the_same_template() {
+        // The NBA page lists several weeks behind `time_head` day headers; the
+        // block scan must still start at each `comp_head` and keep the games in
+        // absolute-time order using their `data-timestamp`.
+        let page = format!(
+            "<html><body>{NBA_BLOCK}</body></html>\n<font size=\"1\">Website Last updated on\n\tThu 03/12/2026 8:51 PM GMT +</font>"
+        );
+        let schedule = parse_schedule(&page).expect("page should parse");
+        assert_eq!(schedule.fixtures.len(), 1);
+        let f = &schedule.fixtures[0];
+        assert_eq!(f.competition, "NBA Regular Season");
+        assert_eq!(f.home, "Philadelphia 76ers");
+        assert_eq!(f.away, "Denver Nuggets");
+        assert_eq!(f.timestamp, 1796256000);
+        assert_eq!(f.channels.len(), 1);
+        assert_eq!(f.channels[0].name, "NBA TV HD");
+        assert_eq!(f.channels[0].kind, "pay");
+        assert_eq!(schedule.source_updated, "Thu 03/12/2026 8:51 PM GMT +");
+    }
+
     /// Fetches the real page; run manually with:
     /// `cargo test -- --ignored live_page`
     #[tokio::test]
     #[ignore = "requires network access to liveonsat.com"]
     async fn live_page_parses() {
-        let html = fetch_html(SCHEDULE_URL).await.expect("fetch should succeed");
+        let html = fetch_html(FOOTBALL_URL)
+            .await
+            .expect("fetch should succeed");
         let schedule = parse_schedule(&html).expect("live page should parse");
         assert!(
             schedule.fixtures.len() >= 10,
@@ -636,8 +701,45 @@ mod tests {
         );
         for f in &schedule.fixtures {
             assert!(!f.home.is_empty() && !f.away.is_empty());
-            assert!(f.timestamp > 0, "missing kick-off for {} v {}", f.home, f.away);
+            assert!(
+                f.timestamp > 0,
+                "missing kick-off for {} v {}",
+                f.home,
+                f.away
+            );
         }
-        println!("parsed {} fixtures, source: {}", schedule.fixtures.len(), schedule.source_updated);
+        println!(
+            "parsed {} fixtures, source: {}",
+            schedule.fixtures.len(),
+            schedule.source_updated
+        );
+    }
+
+    /// Fetches the real NBA page; run manually with:
+    /// `cargo test -- --ignored live_nba_page`
+    #[tokio::test]
+    #[ignore = "requires network access to liveonsat.com"]
+    async fn live_nba_page_parses() {
+        let html = fetch_html(NBA_URL).await.expect("fetch should succeed");
+        let schedule = parse_schedule(&html).expect("live NBA page should parse");
+        assert!(
+            schedule.fixtures.len() >= 5,
+            "expected a page of games, got {}",
+            schedule.fixtures.len()
+        );
+        for f in &schedule.fixtures {
+            assert!(!f.home.is_empty() && !f.away.is_empty());
+            assert!(
+                f.timestamp > 0,
+                "missing tip-off for {} v {}",
+                f.home,
+                f.away
+            );
+        }
+        println!(
+            "parsed {} NBA games, source: {}",
+            schedule.fixtures.len(),
+            schedule.source_updated
+        );
     }
 }

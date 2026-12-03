@@ -2233,6 +2233,92 @@ body {
   transition: all 0.2s ease;
 }
 
+/* Probable stream matches for a diffuser (live fixtures only). Icons are
+   our own channels; the first one is the best-ranked (FHD preferred). */
+.football-channel-matches {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.football-channel-matches.loading {
+  gap: 3px;
+  padding: 0 4px;
+}
+
+.football-channel-match-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.5;
+  animation: match-pulse 1s ease-in-out infinite;
+}
+
+@keyframes match-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+}
+
+.football-channel-match {
+  position: relative;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(var(--accent-rgb), 0.08);
+  color: var(--accent);
+  cursor: pointer;
+  overflow: hidden;
+  transition: all 0.2s ease;
+}
+
+.football-channel-match img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.football-channel-match svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* The top-ranked feed gets a subtle accent ring so the FHD pick reads first. */
+.football-channel-match.first {
+  border-color: rgba(var(--accent-rgb), 0.65);
+}
+
+.football-channel-match.fhd::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(9px, -9px);
+}
+
+.football-channel-match:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  transform: translateY(-1px);
+}
+
 .football-channel-open svg {
   width: 14px;
   height: 14px;

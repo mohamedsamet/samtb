@@ -1,8 +1,9 @@
 mod api_types;
 mod catalog;
 mod embed;
-mod football;
+mod matcher;
 mod mpv;
+mod schedule;
 
 use api_types::*;
 use serde::de::DeserializeOwned;
@@ -33,7 +34,9 @@ struct TranscodeServer {
 pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Server URL is empty. Enter something like http://example.com:8080".to_string());
+        return Err(
+            "Server URL is empty. Enter something like http://example.com:8080".to_string(),
+        );
     }
 
     let mut base = if trimmed.contains("://") {
@@ -132,7 +135,10 @@ pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
                 .await
                 .map_err(|e| format!("Failed to read response from {}: {}", shown_url, e))?;
             if text.trim().is_empty() {
-                return Err(format!("Server returned an empty response for {}", shown_url));
+                return Err(format!(
+                    "Server returned an empty response for {}",
+                    shown_url
+                ));
             }
             return serde_json::from_str::<T>(&text)
                 .map_err(|e| format!("Failed to parse response from {}: {}", shown_url, e));
@@ -173,7 +179,10 @@ async fn save_server_config(config: ServerConfig, app: tauri::AppHandle) -> Resu
     config.username = config.username.trim().to_string();
 
     let store = app.store("config.json").map_err(|e| e.to_string())?;
-    store.set("server", serde_json::to_value(config).map_err(|e| e.to_string())?);
+    store.set(
+        "server",
+        serde_json::to_value(config).map_err(|e| e.to_string())?,
+    );
     store.save().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -218,8 +227,15 @@ async fn load_catalog_data(app: tauri::AppHandle) -> Result<catalog::CatalogView
 
 /// Today's football fixtures (league, teams, kick-off), scraped from LiveOnSat.
 #[command]
-async fn get_today_football() -> Result<football::FootballSchedule> {
-    football::fetch_schedule().await
+async fn get_today_football() -> Result<schedule::Schedule> {
+    schedule::fetch_schedule(schedule::FOOTBALL_URL).await
+}
+
+/// NBA fixtures, scraped from LiveOnSat. The page covers several weeks; the UI
+/// keeps today and tomorrow in the viewer's timezone.
+#[command]
+async fn get_nba_schedule() -> Result<schedule::Schedule> {
+    schedule::fetch_schedule(schedule::NBA_URL).await
 }
 
 #[command]
@@ -527,7 +543,11 @@ async fn probe_stream_info(url: String) -> Result<StreamInfo> {
         eprintln!(
             "[codec] probe failed for {}: {}",
             display_url(&url),
-            if err.is_empty() { "ffprobe error" } else { &err }
+            if err.is_empty() {
+                "ffprobe error"
+            } else {
+                &err
+            }
         );
         return Err(if err.is_empty() {
             "ffprobe could not read the stream".to_string()
@@ -543,15 +563,39 @@ async fn probe_stream_info(url: String) -> Result<StreamInfo> {
     eprintln!(
         "[codec] {} video={} profile={} {}x{} {} fps={} hdr={}/{} audio={} ch={} rate={}",
         display_url(&url),
-        if info.has_video { &info.video_codec } else { "none" },
-        if info.video_profile.is_empty() { "-" } else { &info.video_profile },
+        if info.has_video {
+            &info.video_codec
+        } else {
+            "none"
+        },
+        if info.video_profile.is_empty() {
+            "-"
+        } else {
+            &info.video_profile
+        },
         info.width,
         info.height,
-        if info.pix_fmt.is_empty() { "-" } else { &info.pix_fmt },
+        if info.pix_fmt.is_empty() {
+            "-"
+        } else {
+            &info.pix_fmt
+        },
         if info.fps.is_empty() { "-" } else { &info.fps },
-        if info.color_transfer.is_empty() { "-" } else { &info.color_transfer },
-        if info.color_primaries.is_empty() { "-" } else { &info.color_primaries },
-        if info.has_audio { &info.audio_codec } else { "none" },
+        if info.color_transfer.is_empty() {
+            "-"
+        } else {
+            &info.color_transfer
+        },
+        if info.color_primaries.is_empty() {
+            "-"
+        } else {
+            &info.color_primaries
+        },
+        if info.has_audio {
+            &info.audio_codec
+        } else {
+            "none"
+        },
         info.audio_channels,
         info.audio_sample_rate
     );
@@ -608,7 +652,11 @@ async fn start_transcode_server(
 ) -> Result<String> {
     eprintln!(
         "[transcode] mode={} max_height={} hdr_tonemap={} url={}",
-        if options.transcode_video { "video" } else { "remux" },
+        if options.transcode_video {
+            "video"
+        } else {
+            "remux"
+        },
         options.max_height,
         options.hdr_tonemap,
         display_url(&url)
@@ -687,24 +735,21 @@ fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: Transcode
         Err(_) => return,
     };
     let request = String::from_utf8_lossy(&buf[..n]);
-    
+
     // Time-based seek: the browser requests /stream?t=<seconds>.
     // Byte-range seeking is not meaningful for an on-the-fly fragmented MP4,
     // so the frontend drives seeking by reopening the stream at a time offset.
     let seek_secs = parse_seek_time(&request);
-    
+
     // Build ffmpeg command
     let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-v", "warning",
-        "-user_agent", BROWSER_UA,
-    ]);
-    
+    cmd.args(["-v", "warning", "-user_agent", BROWSER_UA]);
+
     if seek_secs > 0.5 {
         // Seek before the input for fast keyframe-aligned seeking.
         cmd.args(["-ss", &format!("{:.3}", seek_secs)]);
     }
-    
+
     cmd.arg("-i").arg(url);
 
     if options.transcode_video {
@@ -727,21 +772,47 @@ fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: Transcode
         filters.push("fps=25".to_string());
         let filter = filters.join(",");
         cmd.args([
-            "-vf", &filter,
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-profile:v", "main", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-            "-f", "mp4", "pipe:1"
+            "-vf",
+            &filter,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-profile:v",
+            "main",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
         ]);
     } else {
         // Cheap remux: keep the (H.264) video untouched and only normalise the
         // audio track to AAC, which WebKitGTK always decodes.
         cmd.args([
-            "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-            "-f", "mp4", "pipe:1"
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ac",
+            "2",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
         ]);
     }
     cmd.stdin(Stdio::null());
@@ -754,10 +825,10 @@ fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: Transcode
     };
 
     let mut stdout = child.stdout.take().unwrap();
-    
+
     // This is a fresh stream starting at the requested time, not a byte range.
     let response_headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
-    
+
     if stream.write_all(response_headers.as_bytes()).is_err() {
         let _ = child.kill();
         return;
@@ -805,6 +876,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(None::<TranscodeServer>)))
         .manage(mpv::MpvState::default())
         .manage(catalog::RefreshLock(tokio::sync::Mutex::new(())))
+        .manage(matcher::MatcherCache::default())
         .setup(|app| {
             // Wait a minute before the first check so it does not compete with
             // the burst of requests the UI makes while loading; check hourly
@@ -834,6 +906,9 @@ pub fn run() {
             refresh_catalog,
             load_catalog_data,
             get_today_football,
+            get_nba_schedule,
+            matcher::set_matcher_streams,
+            matcher::match_fixture_channels,
             load_favorites,
             save_favorites,
             load_channel_list,
@@ -894,7 +969,10 @@ mod tests {
 
     #[test]
     fn adds_missing_scheme() {
-        assert_eq!(normalize_base_url("zertytv.ink").unwrap(), "http://zertytv.ink");
+        assert_eq!(
+            normalize_base_url("zertytv.ink").unwrap(),
+            "http://zertytv.ink"
+        );
         assert_eq!(
             normalize_base_url("example.com:8080").unwrap(),
             "http://example.com:8080"
