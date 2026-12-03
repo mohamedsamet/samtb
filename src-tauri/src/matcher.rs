@@ -38,10 +38,69 @@ const MAX_MATCHES: usize = 5;
 /// Words that carry no identity: quality tags, generic suffixes and the
 /// site's classification words. Removed from both sides before scoring
 /// (quality is re-read from the raw name for ranking).
+///
+/// `ch` stays here on purpose: mid-name it is the "Channel" abbreviation
+/// (`DISNEY CH`). The country code `CH` is read out of the leading
+/// `|CH|` provider tag instead, which bypasses this list.
 const NOISE_TOKENS: &[&str] = &[
     "tv", "the", "hd", "fhd", "uhd", "qhd", "sd", "4k", "8k", "1080", "1080p", "720", "720p",
     "576", "480", "channel", "channels", "ch", "live", "free", "pay", "iptv", "sat", "ci", "web",
-    "app", "official", "full", "quality",
+    "app", "official", "full", "quality", "of",
+];
+
+/// Multi-word country names, rejoined before tokenization.
+///
+/// The alias table stores these joined (`unitedstates`), which would be
+/// unreachable otherwise: splitting turns "United States" into two tokens
+/// and neither half is a country on its own. Longer phrases come first so
+/// they win over their prefix. Spellings are post-`normalize`, i.e.
+/// lowercased, accent-folded, punctuation turned into spaces.
+/// Only phrases whose target is a member of an `ALIAS_GROUPS` group are
+/// listed: anything else would glue two words together and then match
+/// nothing, which is worse than leaving them split.
+const PHRASES: &[(&str, &str)] = &[
+    ("united states of america", "unitedstates"),
+    ("united states", "unitedstates"),
+    ("etats unis", "unitedstates"),
+    ("united kingdom", "unitedkingdom"),
+    ("royaume uni", "unitedkingdom"),
+    ("great britain", "greatbritain"),
+    ("south africa", "southafrica"),
+    ("afrique du sud", "southafrica"),
+    ("saudi arabia", "saudiarabia"),
+    ("arabie saoudite", "saudiarabia"),
+    ("united arab emirates", "uae"),
+    ("south korea", "korea"),
+    ("coree du sud", "korea"),
+    ("czech republic", "czech"),
+    ("republique tcheque", "czech"),
+];
+
+/// Channel numbers written as words. Providers name feeds in French and
+/// English, diffusers in the other language: LiveOnSat says `RTS 2` where
+/// the provider says `RTS Deux`, and `AL Kass 1` where it says `AL KASS ONE`.
+/// Merged into the alias table - a lookup miss keeps the token as-is.
+const NUMBER_WORDS: &[(&str, &str)] = &[
+    ("un", "1"),
+    ("une", "1"),
+    ("one", "1"),
+    ("deux", "2"),
+    ("two", "2"),
+    ("trois", "3"),
+    ("three", "3"),
+    ("quatre", "4"),
+    ("four", "4"),
+    ("cinq", "5"),
+    ("five", "5"),
+    ("six", "6"),
+    ("sept", "7"),
+    ("seven", "7"),
+    ("huit", "8"),
+    ("eight", "8"),
+    ("neuf", "9"),
+    ("nine", "9"),
+    ("dix", "10"),
+    ("ten", "10"),
 ];
 
 /// Country / region alias groups. The first entry of each group is the
@@ -65,6 +124,7 @@ const ALIAS_GROUPS: &[&[&str]] = &[
         "england",
         "english",
         "greatbritain",
+        "unitedkingdom",
     ],
     &["us", "usa", "america", "american", "unitedstates"],
     &["de", "germany", "german", "deutschland"],
@@ -82,8 +142,15 @@ const ALIAS_GROUPS: &[&[&str]] = &[
     &["dk", "denmark", "danish"],
     &["fi", "finland", "finnish"],
     &["ie", "ireland", "irish"],
-    &["be", "belgium", "belgian"],
-    &["ch", "switzerland", "swiss"],
+    &["be", "belgium", "belgian", "belgique", "belgie", "belgien"],
+    &[
+        "ch",
+        "switzerland",
+        "swiss",
+        "suisse",
+        "svizzera",
+        "schweiz",
+    ],
     &["at", "austria", "austrian"],
     &["cz", "czech", "czechia"],
     &["ro", "romania", "romanian"],
@@ -212,10 +279,34 @@ fn normalize(text: &str) -> String {
             out.push(' ');
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Glue multi-word country names back together: the alias table stores
+    // `unitedstates` as one word, which would otherwise never be reached
+    // because tokenization splits the phrase in two.
+    let mut joined = flat;
+    for (phrase, target) in PHRASES {
+        let mut from = 0;
+        while let Some(pos) = joined[from..].find(phrase) {
+            let start = from + pos;
+            let end = start + phrase.len();
+            let before_ok = start == 0 || joined.as_bytes()[start - 1] == b' ';
+            let after_ok = end == joined.len() || joined.as_bytes()[end] == b' ';
+            if before_ok && after_ok {
+                joined.replace_range(start..end, target);
+                from = start + target.len();
+            } else {
+                from = end;
+            }
+        }
+    }
+    joined
 }
 
 /// token -> alias-group canonical, built once from `ALIAS_GROUPS`.
+///
+/// `NUMBER_WORDS` is folded in on top: `deux` -> `2` keeps the token's own
+/// identity (it is not a country), so a lookup miss just returns the token
+/// unchanged and number words never mask a real country code.
 fn alias_map() -> HashMap<&'static str, &'static str> {
     let mut map = HashMap::new();
     for group in ALIAS_GROUPS {
@@ -224,7 +315,32 @@ fn alias_map() -> HashMap<&'static str, &'static str> {
             map.insert(*variant, canonical);
         }
     }
+    for (word, digit) in NUMBER_WORDS {
+        map.insert(*word, *digit);
+    }
     map
+}
+
+/// Read the provider's leading country tag, if the name has one.
+///
+/// Provider names look like `|CH| RTS Deux FHD`. The tag is the only place
+/// the country survives normalization: `ch` is a noise word ("channel") and
+/// is dropped from the rest of the name, so Switzerland would otherwise
+/// never be recognised for `RTS Deux`.
+fn provider_country(name: &str) -> Option<&str> {
+    let rest = name.trim_start().strip_prefix('|')?;
+    let end = rest.find('|')?;
+    let tag = &rest[..end];
+    // Plausible tag: short, alphanumeric, contains a letter, no spaces.
+    if tag.is_empty()
+        || tag.len() > 5
+        || tag.contains(' ')
+        || !tag.chars().any(|c| c.is_ascii_alphabetic())
+        || !tag.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some(tag)
 }
 
 fn is_noise(token: &str) -> bool {
@@ -301,6 +417,13 @@ impl ChannelIndex {
                 if concepts.insert(concept.clone()) {
                     tokens.push(token.to_string());
                 }
+            }
+            // The `|CH|`-style country tag survives as a concept even though
+            // its letters are a noise word mid-name: without it a Swiss feed
+            // such as `|CH| RTS Deux` carries no country at all.
+            if let Some(tag) = provider_country(&stream.name) {
+                let concept = canonical(&tag.to_lowercase(), &aliases);
+                concepts.insert(concept);
             }
             if concepts.is_empty() {
                 // Nothing to match on (e.g. a name made only of quality
@@ -608,6 +731,45 @@ mod tests {
     }
 
     #[test]
+    fn rts_2_suisse_resolves_to_the_swiss_feed() {
+        // Real strings: LiveOnSat says `RTS 2 Suisse`, the provider says
+        // `|CH| RTS Deux`, and a Canal+ Afrique `RTS 2` also exists - the
+        // French number word and the `|CH|` tag are both needed to win.
+        let idx = index(&["|C+AF| RTS 2", "|CH| RTS Deux FHD", "|CH| RTS Un FHD"]);
+        let hits = idx.query("RTS 2 Suisse HD");
+        assert_eq!(hits[0].name, "|CH| RTS Deux FHD");
+    }
+
+    #[test]
+    fn belgium_and_switzerland_endonyms_collapse() {
+        let idx = index(&["|BE| PLAY SPORT 1 FHD", "|FR| CANAL+ SPORT 1 FHD"]);
+        assert_eq!(
+            idx.query("Play Sports 1 Belgique")[0].name,
+            "|BE| PLAY SPORT 1 FHD"
+        );
+        assert_eq!(
+            idx.query("Play Sports 1 Belgium")[0].name,
+            "|BE| PLAY SPORT 1 FHD"
+        );
+
+        let ch = index(&["|CH| SRF 1 FHD", "|FR| TF1 FHD"]);
+        assert_eq!(ch.query("SRF 1 Suisse")[0].name, "|CH| SRF 1 FHD");
+    }
+
+    #[test]
+    fn multi_word_country_names_are_reachable() {
+        // "United States" tokenizes in two; the joined alias must still be
+        // reachable, otherwise `us`/`usa` never line up with the full name.
+        let idx = index(&["|US| USA NETWORK HD", "|UK| SKY SPORTS 1 FHD"]);
+        assert_eq!(
+            idx.query("USA Network United States")[0].name,
+            "|US| USA NETWORK HD"
+        );
+        let fr = index(&["|FR| TF1 FHD"]);
+        assert!(fr.query("TF1 Etats Unis").is_empty());
+    }
+
+    #[test]
     fn fhd_wins_over_hd_on_equal_confidence() {
         let idx = index(&["DAZN 1 HD", "DAZN 1 FHD", "DAZN 1 SD"]);
         let hits = idx.query("DAZN 1");
@@ -658,5 +820,70 @@ mod tests {
         assert_eq!(Quality::from_name("bein 1 fhd"), Quality::Fhd);
         assert_eq!(Quality::from_name("bein 1 4k"), Quality::Uhd);
         assert_eq!(Quality::from_name("bein 1"), Quality::Unknown);
+    }
+}
+
+/// Offline quality gate: run every LiveOnSat diffuser of a day against the
+/// provider's real channel list and report the ones with no proposal.
+///
+/// ```sh
+/// IPTV_STREAMS=/path/live_streams.json IPTV_DIFFUSERS=/path/diffusers.json \
+///   cargo test --release eval_diffusers -- --ignored --nocapture
+/// ```
+/// Both files are plain JSON arrays of `{"name": ...}` / `"name"` strings.
+#[cfg(test)]
+mod eval {
+    use super::*;
+    use crate::api_types::Stream;
+
+    fn load(path: &str) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+    }
+
+    #[test]
+    #[ignore = "offline quality gate; set IPTV_STREAMS and IPTV_DIFFUSERS"]
+    fn eval_diffusers() {
+        let streams_path = std::env::var("IPTV_STREAMS").expect("IPTV_STREAMS");
+        let diffusers_path = std::env::var("IPTV_DIFFUSERS").expect("IPTV_DIFFUSERS");
+
+        let streams: Vec<Stream> = serde_json::from_str(&load(&streams_path)).unwrap();
+        let diffusers: Vec<String> = serde_json::from_str(&load(&diffusers_path)).unwrap();
+
+        let idx = ChannelIndex::build(&streams);
+        let top1 = std::env::var("IPTV_TOP1").is_ok();
+        let (mut hit, mut miss) = (0usize, 0usize);
+        for name in &diffusers {
+            let hits = idx.query(name);
+            if top1 {
+                match hits.first() {
+                    Some(h) => println!("TOP1 {name}\t{}\t{:.3}", h.name, h.score),
+                    None => println!("TOP1 {name}\t-\t0.000"),
+                }
+                continue;
+            }
+            if hits.is_empty() {
+                miss += 1;
+                println!("MISS {name}");
+            } else {
+                hit += 1;
+                if let Ok(filter) = std::env::var("IPTV_SHOW") {
+                    if name.to_lowercase().contains(&filter.to_lowercase()) {
+                        println!("HIT {name}");
+                        for h in &hits {
+                            println!("      {:>5.3} {} [{}]", h.score, h.name, h.quality);
+                        }
+                    }
+                }
+            }
+        }
+        if top1 {
+            return;
+        }
+        println!(
+            "\n{hit} matched, {miss} missed of {} (index: {} entries)",
+            diffusers.len(),
+            idx.entries.len()
+        );
+        assert_eq!(miss, 0, "{miss} diffusers found no stream");
     }
 }
