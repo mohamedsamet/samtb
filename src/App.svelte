@@ -844,7 +844,20 @@
       const matches = await invoke<ChannelMatch[][]>('match_fixture_channels', { names });
       // Ignore stale answers: another fixture was opened meanwhile.
       if (token !== fixtureMatchToken || selectedFixture !== fixture) return;
-      fixtureMatches = matches;
+
+      // Collect all matched stream IDs and run a health check to filter
+      // out non-working streams (offline, expired, etc.).
+      const allMatchedIds = matches.flatMap((m) => m.map((match) => match.stream_id));
+      const healthyIds = await invoke<number[]>('check_streams_health', {
+        config: serverConfig,
+        stream_ids: allMatchedIds,
+      });
+      const healthySet = new Set(healthyIds);
+
+      // Filter matches to keep only healthy streams
+      fixtureMatches = matches.map((channelMatches) =>
+        channelMatches.filter((match) => healthySet.has(match.stream_id))
+      );
     } catch (e) {
       console.error('Failed to match fixture channels:', e);
       if (token === fixtureMatchToken) fixtureMatches = [];
