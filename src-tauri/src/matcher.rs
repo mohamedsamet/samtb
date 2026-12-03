@@ -114,7 +114,7 @@ const NUMBER_WORDS: &[(&str, &str)] = &[
 /// `arg`/`argentina` because the bare code is ambiguous.
 const ALIAS_GROUPS: &[&[&str]] = &[
     &["fr", "france", "french", "francais"],
-    &["es", "spain", "spanish", "espanol", "castellano"],
+    &["es", "spain", "spanish", "espanol", "espana", "castellano"],
     &["it", "italy", "italian", "italia"],
     &["ar", "mena", "arabic", "arab"],
     &[
