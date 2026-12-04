@@ -710,22 +710,34 @@
 
   // Fixtures the view should show: everything for sports whose page already
   // covers one day, otherwise the next `daysAhead` local days (today included).
+  // If `matchUpcoming` is true, also filter out matches whose live window
+  // has already ended (i.e., finished matches).
   function fixturesForSport(
     sport: FixtureSport,
     schedule: FixtureSchedule,
     nowMs: number
   ): Fixture[] {
     const daysAhead = FIXTURE_SPORTS[sport].daysAhead;
-    if (!daysAhead) return schedule.fixtures;
+    const matchUpcoming = FIXTURE_SPORTS[sport].matchUpcoming;
+    const liveWindowSeconds = FIXTURE_SPORTS[sport].liveWindowSeconds;
+    const nowSeconds = nowMs / 1000;
+    
+    if (!daysAhead && !matchUpcoming) return schedule.fixtures;
+    
     const allowed = new Set<number>();
     const cursor = new Date(nowMs);
     for (let offset = 0; offset <= daysAhead; offset += 1) {
       allowed.add(localDayIndex(cursor.getTime()));
       cursor.setDate(cursor.getDate() + 1);
     }
-    return schedule.fixtures.filter(
-      (fixture) => fixture.timestamp > 0 && allowed.has(localDayIndex(fixture.timestamp * 1000))
-    );
+    
+    return schedule.fixtures.filter((fixture) => {
+      if (fixture.timestamp <= 0) return false;
+      if (!allowed.has(localDayIndex(fixture.timestamp * 1000))) return false;
+      // If matchUpcoming is true, hide matches whose live window has ended
+      if (matchUpcoming && fixture.timestamp + liveWindowSeconds <= nowSeconds) return false;
+      return true;
+    });
   }
 
   // Time in the viewer's local timezone, prefixed with the weekday when the
