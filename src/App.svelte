@@ -464,6 +464,8 @@
   let videoEl: HTMLVideoElement | null = null;
   let playerContainerEl: HTMLDivElement | null = null;
   let mpvStageEl: HTMLDivElement | null = null;
+  // The scrolling region below the header; sidebar navigation resets it.
+  let contentBodyEl: HTMLDivElement | null = null;
   let hlsInstance: Hls | null = null;
   let transcodeFallbackTried = false;
   let playerStatus = '';
@@ -1289,6 +1291,9 @@
     seriesSearchActive = false;
     activeView = view;
     activeCategory = category;
+    // Every sidebar entry opens at the top; otherwise a scrolled list leaks its
+    // position into the next view.
+    contentBodyEl?.scrollTo({ top: 0, left: 0 });
     const sport = fixtureSportFor(view);
     if (sport) void loadSchedule(sport);
   }
@@ -2452,7 +2457,7 @@
       </div>
     </header>
     
-    <div class="content-body">
+    <div class="content-body" bind:this={contentBodyEl}>
       {#if loading}
         <div class="loading-spinner">
           <div class="spinner"></div>
