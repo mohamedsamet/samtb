@@ -175,7 +175,7 @@ const ALIAS_GROUPS: &[&[&str]] = &[
     &["bg", "bulgaria", "bulgarian"],
     &["ua", "ukraine", "ukrainian"],
     &["il", "israel", "israeli"],
-    &["sa", "saudi", "saudiarabia"],
+    &["sa", "saudi", "saudiarabia", "ksa"],
     &["qa", "qatar", "qatari"],
     &["ae", "uae", "emirates", "dubai"],
     &["eg", "egypt", "egyptian"],
@@ -601,12 +601,17 @@ impl ChannelIndex {
 
         let mut total = 0.0f32;
         let mut matched = 0.0f32;
-        let mut best = 0.0f32;
+        // Best strength of a *non-country* term. A query like `Thmanyah KSA`
+        // must not let `KSA SPORTS` in on the country word alone: the brand
+        // (`thmanyah`) is what identifies the channel.
+        let mut best_brand = 0.0f32;
         for (concept, token) in &query.terms {
             let strength = self.term_strength(entry, concept, token);
             total += 1.0;
             matched += strength;
-            best = best.max(strength);
+            if !query.countries.contains(concept) {
+                best_brand = best_brand.max(strength);
+            }
         }
         if total == 0.0 {
             return None;
@@ -631,9 +636,9 @@ impl ChannelIndex {
             score = (score + COUNTRY_BONUS).min(1.0);
         }
 
-        // At least one solid term must have matched, otherwise very short
-        // generic queries would match on partial noise alone.
-        if best < 0.4 {
+        // At least one solid brand term must have matched, otherwise a country
+        // word alone would qualify every channel carrying that country.
+        if best_brand < 0.4 {
             return None;
         }
 
@@ -1022,6 +1027,21 @@ mod tests {
             std::cmp::Ordering::Less
         );
         assert_eq!(natural_cmp("BEIN 1", "BEIN 1"), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn thmanyah_ksa_prefers_the_thmanyah_feed_over_ksa_sports() {
+        // `Thmanyah KSA [app]` is the Saudi Thmanyah app. The country word
+        // `KSA` must not let `KSA SPORTS` in on its own: the brand token wins.
+        let idx = index(&[
+            "|AR| THMANYAH 1 FHD",
+            "|AR| THMANYAH 2 FHD",
+            "|AR| KSA SPORTS 1 FHD",
+            "|AR| KSA SPORTS 2 FHD",
+        ]);
+        let hits = idx.query("Thmanyah KSA [app]");
+        assert_eq!(hits[0].name, "|AR| THMANYAH 1 FHD");
+        assert_eq!(hits[1].name, "|AR| THMANYAH 2 FHD");
     }
 }
 
