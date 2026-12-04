@@ -433,6 +433,8 @@
   let seriesCategories: Category[] = [];
   
   let liveStreams: Stream[] = [];
+  // Category whose channels are currently loaded, so the header can name it.
+  let liveCategoryId = '';
   let vodStreams: VodStream[] = [];
   let seriesStreams: SeriesStream[] = [];
   let allLiveStreams: Stream[] = []; // All live channels for global search
@@ -1006,6 +1008,7 @@
     error = '';
     try {
       liveStreams = await invoke<Stream[]>('get_streams', { config: serverConfig, categoryId });
+      liveCategoryId = categoryId;
       activeView = 'live';
     } catch (e) {
       error = 'Failed to load streams: ' + String(e);
@@ -1103,6 +1106,10 @@
     ? activeChannelList.filter(f => f.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
     : activeChannelList;
   $: channelListLabel = isChannelListView(activeView) ? channelListLabels[activeView] : '';
+
+  // Name of the live category whose channels are open, shown beside the title.
+  $: liveCategoryName =
+    liveCategories.find(c => c.category_id === liveCategoryId)?.category_name ?? '';
 
   const EMPTY_KIND_DIFF: KindDiff = { added: [], dropped: [] };
   $: activeReport = catalogData.reports.find(r => r.date === selectedReportDate)
@@ -2397,7 +2404,7 @@
           {activeCategory === 'vod' ? 'Movie Categories' : ''}
           {activeCategory === 'series' ? 'Series Categories' : ''}
         {:else if activeView === 'live'}
-          Live Channels
+          Live Channels{#if liveCategoryName}<span class="content-title-category">{liveCategoryName}</span>{/if}
         {:else if activeView === 'vod'}
           {vodSearchActive ? 'All Movies' : 'Movies'}
         {:else if activeView === 'series'}
