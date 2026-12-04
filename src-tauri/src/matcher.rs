@@ -77,6 +77,22 @@ const PHRASES: &[(&str, &str)] = &[
     ("republique tcheque", "czech"),
 ];
 
+/// One-way concept fallbacks: a query term that matches nothing may still be
+/// satisfied, weakly, by another concept.
+///
+/// `beIN Connect` is beIN's sports streaming service, so when the provider
+/// has no literal `CONNECT` channel the `SPORTS` feed is the right answer.
+/// The fallback is deliberately one-way and weaker than an exact hit: a real
+/// `CONNECT` channel still scores 1.0 and ranks first, and a `beIN SPORTS`
+/// query never resolves to a `CONNECT` channel.
+const CONCEPT_FALLBACKS: &[(&str, &str, f32)] = &[("connect", "sports", 0.7)];
+
+/// Bonus added when the query names a country that the channel's provider
+/// tag also names. Country is a *ranking* signal, never a filter: a channel
+/// without the tag (or with a different one) is still returned whenever its
+/// words match, it just ranks below the correctly tagged feed.
+const COUNTRY_BONUS: f32 = 0.1;
+
 /// Channel numbers written as words. Providers name feeds in French and
 /// English, diffusers in the other language: LiveOnSat says `RTS 2` where
 /// the provider says `RTS Deux`, and `AL Kass 1` where it says `AL KASS ONE`.
@@ -245,8 +261,10 @@ struct Entry {
     concepts: HashSet<String>,
     /// Non-noise tokens as written (normalized, accent-folded).
     tokens: Vec<String>,
-    /// Country concepts present in the name, empty when none is named.
-    countries: HashSet<String>,
+    /// Country read from the provider's leading `|XX|` tag, empty when the
+    /// channel has none. Only this tag is authoritative enough to hard-reject
+    /// the MENA/FR pair; a channel without it is never excluded on country.
+    tag_countries: HashSet<String>,
 }
 
 /// Query ready to be scored against the index.
@@ -284,8 +302,15 @@ fn normalize(text: &str) -> String {
     // Glue multi-word country names back together: the alias table stores
     // `unitedstates` as one word, which would otherwise never be reached
     // because tokenization splits the phrase in two.
-    let mut joined = flat;
-    for (phrase, target) in PHRASES {
+    replace_phrases(&flat, PHRASES)
+}
+
+/// Replace whole-word `phrase` occurrences with `target`, repeatedly.
+/// Boundaries are checked on spaces so `united states` never rewrites
+/// `united statesman`, and `target` may contain spaces.
+fn replace_phrases(text: &str, phrases: &[(&str, &str)]) -> String {
+    let mut joined = text.to_string();
+    for (phrase, target) in phrases {
         let mut from = 0;
         while let Some(pos) = joined[from..].find(phrase) {
             let start = from + pos;
@@ -372,6 +397,20 @@ fn countries_of(
         .collect()
 }
 
+/// The one country pair that is a hard conflict rather than a ranking signal:
+/// MENA/Arabic (`ar`) and French (`fr`) are different-language feeds of the
+/// same brand, so a MENA query must never fall through to the FR feed (or the
+/// other way round). Every other country difference only affects ranking.
+///
+/// A query that names *both* (`beIN Sports MENA French`) is not a pure
+/// mismatch: it is the Arabic feed with French commentary, so the word score
+/// decides instead of a hard reject.
+fn is_mena_fr_conflict(query: &HashSet<String>, entry: &HashSet<String>) -> bool {
+    let query_mena = query.contains("ar") && !query.contains("fr");
+    let query_fr = query.contains("fr") && !query.contains("ar");
+    (query_mena && entry.contains("fr")) || (query_fr && entry.contains("ar"))
+}
+
 impl Query {
     fn parse(name: &str, aliases: &HashMap<&'static str, &'static str>) -> Query {
         let whole = normalize(name);
@@ -407,6 +446,12 @@ impl ChannelIndex {
         let mut postings: HashMap<String, Vec<usize>> = HashMap::new();
 
         for stream in streams {
+            // The provider inserts `------▼|FR|-SPORTS-|FR|▼------` category
+            // dividers into the live list; they are not playable channels and
+            // must never be proposed as a match.
+            if stream.name.contains('▼') {
+                continue;
+            }
             let normalized = normalize(&stream.name);
             let mut concepts = HashSet::new();
             let mut tokens = Vec::new();
@@ -422,8 +467,12 @@ impl ChannelIndex {
             // The `|CH|`-style country tag survives as a concept even though
             // its letters are a noise word mid-name: without it a Swiss feed
             // such as `|CH| RTS Deux` carries no country at all.
+            let mut tag_countries = HashSet::new();
             if let Some(tag) = provider_country(&stream.name) {
                 let concept = canonical(&tag.to_lowercase(), &aliases);
+                if aliases.get(concept.as_str()).copied() == Some(concept.as_str()) {
+                    tag_countries.insert(concept.clone());
+                }
                 concepts.insert(concept);
             }
             if concepts.is_empty() {
@@ -431,7 +480,6 @@ impl ChannelIndex {
                 // words); skip instead of letting it match everything.
                 continue;
             }
-            let countries = countries_of(&concepts, &aliases);
             let position = entries.len();
             for concept in &concepts {
                 postings.entry(concept.clone()).or_default().push(position);
@@ -443,7 +491,7 @@ impl ChannelIndex {
                 quality: Quality::from_name(&normalized),
                 concepts,
                 tokens,
-                countries,
+                tag_countries,
             });
         }
 
@@ -534,19 +582,20 @@ impl ChannelIndex {
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| quality_rank(&b.quality).cmp(&quality_rank(&a.quality)))
-                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| natural_cmp(&a.name, &b.name))
         });
         scored.truncate(MAX_MATCHES);
         scored
     }
 
     fn score(&self, entry: &Entry, query: &Query) -> Option<f32> {
-        // A named country on both sides that disagrees is a hard reject:
-        // MENA/AR must never resolve to the FR feed and vice versa.
-        if !query.countries.is_empty()
-            && !entry.countries.is_empty()
-            && query.countries.is_disjoint(&entry.countries)
-        {
+        // Country is a ranking signal, not a filter. The one exception is the
+        // MENA/Arabic vs French pair: those are different-language feeds of the
+        // same brand, and a MENA query must never fall through to the FR feed
+        // (or the other way round). Only a channel's own `|XX|` tag is trusted
+        // for that: a channel without a tag is never excluded here, so its
+        // word matches can still surface it.
+        if is_mena_fr_conflict(&query.countries, &entry.tag_countries) {
             return None;
         }
 
@@ -571,6 +620,17 @@ impl ChannelIndex {
             score = (score + 0.35).min(1.0);
         }
 
+        // The provider tag helps find the right feed: a matching tag lifts the
+        // score, a different one leaves the word score untouched (never a
+        // penalty, so a tagless or differently-tagged channel still returns
+        // when its words match).
+        if !query.countries.is_empty()
+            && !entry.tag_countries.is_empty()
+            && !query.countries.is_disjoint(&entry.tag_countries)
+        {
+            score = (score + COUNTRY_BONUS).min(1.0);
+        }
+
         // At least one solid term must have matched, otherwise very short
         // generic queries would match on partial noise alone.
         if best < 0.4 {
@@ -588,6 +648,11 @@ impl ChannelIndex {
             return 1.0;
         }
         let mut best = 0.0f32;
+        for (from, to, strength) in CONCEPT_FALLBACKS {
+            if concept == *from && entry.concepts.contains(*to) {
+                best = best.max(*strength);
+            }
+        }
         for candidate in &entry.tokens {
             if candidate == token {
                 best = best.max(0.9);
@@ -620,6 +685,46 @@ fn quality_rank(label: &str) -> u8 {
         "sd" => 1,
         _ => 0,
     }
+}
+
+/// Compare names treating digit runs as numbers, so `PRIME VIDEO 2` sorts
+/// before `PRIME VIDEO 10` when confidence and quality tie.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ac), Some(bc)) => {
+                if ac.is_ascii_digit() && bc.is_ascii_digit() {
+                    let an = take_number(&mut ai);
+                    let bn = take_number(&mut bi);
+                    match an.cmp(&bn) {
+                        std::cmp::Ordering::Equal => {}
+                        other => return other,
+                    }
+                } else {
+                    ai.next();
+                    bi.next();
+                    match ac.cmp(&bc) {
+                        std::cmp::Ordering::Equal => {}
+                        other => return other,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn take_number(iter: &mut std::iter::Peekable<std::str::Chars<'_>>) -> u64 {
+    let mut value: u64 = 0;
+    while let Some(digit) = iter.peek().and_then(|c| c.to_digit(10)) {
+        value = value.saturating_mul(10).saturating_add(digit as u64);
+        iter.next();
+    }
+    value
 }
 
 /// Cached index plus the fingerprint of the stream list it was built from,
@@ -722,13 +827,14 @@ mod tests {
         let idx = index(&["TF1 FRANCE HD", "Canal+ FR"]);
         assert!(!idx.query("TF1 FRANCE").is_empty());
         assert!(!idx.query("CANAL FR").is_empty());
-        // The French diffuser must not resolve to an Arabic-only list.
-        let arabic = index(&["beIN SPORTS 1 AR"]);
+        // The provider tag is authoritative for the one hard country split:
+        // a French diffuser must not resolve to an Arabic-only feed.
+        let arabic = index(&["|AR| beIN SPORTS 1 FHD"]);
         assert!(arabic.query("beIN SPORTS 1 FR").is_empty());
         // ...and MENA means the AR feed, not FR.
-        let mena = index(&["beIN SPORTS 1 AR", "beIN SPORTS 1 FR"]);
+        let mena = index(&["|AR| beIN SPORTS 1 FHD", "|FR| beIN SPORTS 1 FHD"]);
         let hits = mena.query("beIN SPORTS 1 MENA");
-        assert_eq!(names(&hits), vec!["beIN SPORTS 1 AR"]);
+        assert_eq!(names(&hits), vec!["|AR| beIN SPORTS 1 FHD"]);
     }
 
     #[test]
@@ -767,7 +873,44 @@ mod tests {
             "|US| USA NETWORK HD"
         );
         let fr = index(&["|FR| TF1 FHD"]);
-        assert!(fr.query("TF1 Etats Unis").is_empty());
+        // A different country tag must not hide a word match: the FR feed is
+        // still returned, just without the country bonus.
+        assert!(!fr.query("TF1 Etats Unis").is_empty());
+    }
+
+    #[test]
+    fn tagless_channels_are_never_excluded_by_country() {
+        // No `|XX|` tag: the words match, so the channel must be returned even
+        // though the query names a country it does not carry.
+        let idx = index(&["BEIN SPORTS 1 FHD", "BEIN CONNECT 1 FHD"]);
+        assert_eq!(idx.query("beIN SPORTS 1 MENA")[0].name, "BEIN SPORTS 1 FHD");
+        let connect = index(&["BEIN CONNECT 1 FHD"]);
+        assert_eq!(
+            connect.query("beIN Connect MENA HD")[0].name,
+            "BEIN CONNECT 1 FHD"
+        );
+    }
+
+    #[test]
+    fn mena_french_query_keeps_the_arabic_french_feed() {
+        // A query naming both MENA and French is the Arabic feed with French
+        // commentary, not a pure country conflict.
+        let idx = index(&["|AR| BEIN SPORTS EN FRANCAIS FHD", "|FR| BEIN SPORTS 1 FHD"]);
+        let hits = idx.query("beIN Sports MENA French 1 HD");
+        assert_eq!(hits[0].name, "|AR| BEIN SPORTS EN FRANCAIS FHD");
+    }
+
+    #[test]
+    fn provider_separator_rows_are_not_proposed() {
+        // The provider inserts category dividers into the live list; they are
+        // not channels and must never win a match.
+        let idx = index(&[
+            "------▼|BEIN|-BEIN.SPORTS-FR-AR|BEIN|▼------",
+            "|AR| BEIN SPORTS 1 FHD",
+        ]);
+        let hits = idx.query("beIN Sports MENA 1 HD");
+        assert_eq!(hits[0].name, "|AR| BEIN SPORTS 1 FHD");
+        assert!(!names(&hits).iter().any(|name| name.contains('▼')));
     }
 
     #[test]
@@ -822,6 +965,63 @@ mod tests {
         assert_eq!(Quality::from_name("bein 1 fhd"), Quality::Fhd);
         assert_eq!(Quality::from_name("bein 1 4k"), Quality::Uhd);
         assert_eq!(Quality::from_name("bein 1"), Quality::Unknown);
+    }
+
+    #[test]
+    fn bein_connect_prefers_a_literal_connect_channel() {
+        // LiveOnSat lists `beIN Connect MENA`; when the provider really has
+        // CONNECT feeds they must win over the sibling SPORTS/DRAMA channels.
+        let idx = index(&[
+            "|AR| BEIN CONNECT 1 FHD",
+            "|AR| BEIN SPORTS 1 FHD",
+            "|AR| BEIN DRAMA 1 FHD",
+        ]);
+        let hits = idx.query("beIN Connect MENA HD");
+        assert_eq!(hits[0].name, "|AR| BEIN CONNECT 1 FHD");
+        assert!(!names(&hits).contains(&"|AR| BEIN DRAMA 1 FHD"));
+    }
+
+    #[test]
+    fn bein_connect_falls_back_to_sports_without_a_connect_feed() {
+        // With no literal CONNECT channel, the sports feeds are the right
+        // answer - never the drama channel.
+        let idx = index(&[
+            "|AR| BEIN SPORTS 1 FHD",
+            "|AR| BEIN SPORTS 2 FHD",
+            "|AR| BEIN DRAMA 1 FHD",
+        ]);
+        let hits = idx.query("beIN Connect MENA HD");
+        assert_eq!(hits[0].name, "|AR| BEIN SPORTS 1 FHD");
+        assert!(!names(&hits).contains(&"|AR| BEIN DRAMA 1 FHD"));
+        // The fallback is one-way: a sports query still prefers the sports
+        // feed when both kinds exist.
+        let both = index(&["|AR| BEIN CONNECT 1 FHD", "|AR| BEIN SPORTS 1 FHD"]);
+        assert_eq!(
+            both.query("beIN SPORTS 1 MENA")[0].name,
+            "|AR| BEIN SPORTS 1 FHD"
+        );
+    }
+
+    #[test]
+    fn prime_video_usa_matches_fr_tagged_feeds() {
+        // The provider tags its NBA Prime Video feeds `|FR|`; the broadcast
+        // country in `Prime Video USA` must not hide them.
+        let idx = index(&[
+            "|FR| NBA PRIME VIDEO 1 FHD (LIVE UNIQUEMENT)",
+            "|FR| CNEWS PRIME HD",
+        ]);
+        let hits = idx.query("Prime Video USA [$]");
+        assert_eq!(hits[0].name, "|FR| NBA PRIME VIDEO 1 FHD (LIVE UNIQUEMENT)");
+    }
+
+    #[test]
+    fn numbered_feeds_sort_naturally() {
+        // `2` must come before `10` when confidence and quality tie.
+        assert_eq!(
+            natural_cmp("NBA PRIME VIDEO 2 FHD", "NBA PRIME VIDEO 10 FHD"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(natural_cmp("BEIN 1", "BEIN 1"), std::cmp::Ordering::Equal);
     }
 }
 
