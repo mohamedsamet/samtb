@@ -433,6 +433,8 @@
   let seriesCategories: Category[] = [];
   
   let liveStreams: Stream[] = [];
+  // Category whose channels are currently loaded, so the header can name it.
+  let liveCategoryId = '';
   let vodStreams: VodStream[] = [];
   let seriesStreams: SeriesStream[] = [];
   let allLiveStreams: Stream[] = []; // All live channels for global search
@@ -462,6 +464,8 @@
   let videoEl: HTMLVideoElement | null = null;
   let playerContainerEl: HTMLDivElement | null = null;
   let mpvStageEl: HTMLDivElement | null = null;
+  // The scrolling region below the header; sidebar navigation resets it.
+  let contentBodyEl: HTMLDivElement | null = null;
   let hlsInstance: Hls | null = null;
   let transcodeFallbackTried = false;
   let playerStatus = '';
@@ -1006,6 +1010,7 @@
     error = '';
     try {
       liveStreams = await invoke<Stream[]>('get_streams', { config: serverConfig, categoryId });
+      liveCategoryId = categoryId;
       activeView = 'live';
     } catch (e) {
       error = 'Failed to load streams: ' + String(e);
@@ -1103,6 +1108,10 @@
     ? activeChannelList.filter(f => f.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
     : activeChannelList;
   $: channelListLabel = isChannelListView(activeView) ? channelListLabels[activeView] : '';
+
+  // Name of the live category whose channels are open, shown beside the title.
+  $: liveCategoryName =
+    liveCategories.find(c => c.category_id === liveCategoryId)?.category_name ?? '';
 
   const EMPTY_KIND_DIFF: KindDiff = { added: [], dropped: [] };
   $: activeReport = catalogData.reports.find(r => r.date === selectedReportDate)
@@ -1282,6 +1291,9 @@
     seriesSearchActive = false;
     activeView = view;
     activeCategory = category;
+    // Every sidebar entry opens at the top; otherwise a scrolled list leaks its
+    // position into the next view.
+    contentBodyEl?.scrollTo({ top: 0, left: 0 });
     const sport = fixtureSportFor(view);
     if (sport) void loadSchedule(sport);
   }
@@ -2129,6 +2141,36 @@
       : 'This stream cannot be played in the app.';
   }
   
+  // Leave the player and bring the channel's own row back into view. A live
+  // channel belongs to exactly one category, so open that category (unless it
+  // is already loaded), then scroll to the card and flash it briefly.
+  async function showCurrentChannelInList() {
+    const stream = currentChannelStream;
+    if (!stream) return;
+    closePlayer();
+    // The fixture modal can be open behind the player; it would cover the list.
+    selectedFixture = null;
+    searchQuery = '';
+    lastSearchActive = false;
+    vodSearchActive = false;
+    seriesSearchActive = false;
+    activeCategory = 'live';
+    if (!liveStreams.some((s) => s.stream_id === stream.stream_id)) {
+      await loadLiveStreams(stream.category_id);
+    } else {
+      activeView = 'live';
+    }
+    await tick();
+    const card = document.querySelector<HTMLElement>(`[data-stream-id="${stream.stream_id}"]`);
+    if (!card) return;
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    // Restart the highlight if the button is used repeatedly.
+    card.classList.remove('reveal-target');
+    void card.offsetWidth;
+    card.classList.add('reveal-target');
+    window.setTimeout(() => card.classList.remove('reveal-target'), 3000);
+  }
+
   function closePlayer() {
     void stopPlayback();
     forceShowPlayerCursor();
@@ -2367,7 +2409,7 @@
           {activeCategory === 'vod' ? 'Movie Categories' : ''}
           {activeCategory === 'series' ? 'Series Categories' : ''}
         {:else if activeView === 'live'}
-          Live Channels
+          Live Channels{#if liveCategoryName}<span class="content-title-category">{liveCategoryName}</span>{/if}
         {:else if activeView === 'vod'}
           {vodSearchActive ? 'All Movies' : 'Movies'}
         {:else if activeView === 'series'}
@@ -2415,7 +2457,7 @@
       </div>
     </header>
     
-    <div class="content-body">
+    <div class="content-body" bind:this={contentBodyEl}>
       {#if loading}
         <div class="loading-spinner">
           <div class="spinner"></div>
@@ -2451,6 +2493,7 @@
             {#each filteredAllStreams as stream}
               <div 
                 class="stream-card" 
+                data-stream-id={stream.stream_id}
                 on:click={() => playLiveStream(stream)}
                 on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
                 on:mouseleave={hideTooltip}
@@ -2794,6 +2837,7 @@
           {#each getFilteredStreams(liveStreams) as stream}
             <div 
               class="stream-card" 
+              data-stream-id={stream.stream_id}
               on:click={() => playLiveStream(stream)}
               on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
               on:mouseleave={hideTooltip}
@@ -3345,6 +3389,23 @@
           {/if}
         </div>
         <div class="player-header-actions">
+          {#if currentChannelStream}
+            <button
+              class="player-show-channel"
+              title="Close player and show this channel in its category"
+              aria-label="Show channel in its category"
+              on:click={showCurrentChannelInList}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="9" y1="6" x2="21" y2="6"></line>
+                <line x1="9" y1="12" x2="21" y2="12"></line>
+                <line x1="9" y1="18" x2="21" y2="18"></line>
+                <circle cx="4" cy="6" r="1.5"></circle>
+                <circle cx="4" cy="12" r="1.5"></circle>
+                <circle cx="4" cy="18" r="1.5"></circle>
+              </svg>
+            </button>
+          {/if}
           {#if playerEngine === 'mpv' && mpvRuntime.active}
             <button
               class="player-float-fullscreen"
