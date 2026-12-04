@@ -28,6 +28,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use strsim::normalized_levenshtein;
 use tauri::State;
+use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 /// Minimum confidence (0..1) for a channel to be proposed.
@@ -286,12 +287,15 @@ pub struct ChannelIndex {
 }
 
 fn normalize(text: &str) -> String {
-    // Strip accents: NFD splits `é` into `e` + combining acute; combining
-    // marks are not alphanumeric, so the pass below turns them into spaces
-    // that `split_whitespace` collapses away.
+    // Strip accents: NFD splits `é` into `e` + combining acute. The mark must
+    // be dropped, not turned into a space, or `España` becomes `espan a`
+    // (`n` + mark + `a`) and never matches the `espana` alias.
     let folded: String = text.nfd().collect();
     let mut out = String::with_capacity(folded.len());
     for ch in folded.chars() {
+        if is_combining_mark(ch) {
+            continue;
+        }
         if ch.is_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
         } else {
@@ -881,6 +885,16 @@ mod tests {
         // A different country tag must not hide a word match: the FR feed is
         // still returned, just without the country bonus.
         assert!(!fr.query("TF1 Etats Unis").is_empty());
+    }
+
+    #[test]
+    fn accented_country_names_fold_without_splitting_the_word() {
+        // `España` decomposes to `n` + combining tilde + `a`. The mark must be
+        // dropped, not replaced by a space, otherwise the word becomes
+        // `espan a` and the `espana` alias is unreachable.
+        let idx = index(&["|ES| DAZN 1 FHD", "|FR| DAZN 1 FHD"]);
+        assert_eq!(idx.query("DAZN España")[0].name, "|ES| DAZN 1 FHD");
+        assert_eq!(idx.query("DAZN Espana")[0].name, "|ES| DAZN 1 FHD");
     }
 
     #[test]
