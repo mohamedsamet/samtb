@@ -2105,9 +2105,9 @@ body {
   min-width: 0;
 }
 
-/* League column, left of the teams. A fixed width puts every team name on the
-   same vertical line, whether the row sits inside a league group (column left
-   empty) or in the pinned live block (league spelled out here). Long names
+/* League column for the pinned live block only. Grouped rows already have the
+   league in their group header and start at the left, so the width is not
+   reserved for them. Fixed width so the live team names line up; long names
    wrap rather than being clipped. */
 .football-comp {
   flex: 0 0 200px;
