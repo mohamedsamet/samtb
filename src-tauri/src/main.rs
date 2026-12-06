@@ -1,6 +1,7 @@
 mod api_types;
 mod catalog;
 mod embed;
+mod http;
 mod matcher;
 mod mpv;
 mod schedule;
@@ -65,95 +66,31 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     Ok(base)
 }
 
-/// URL without the query string, so credentials never end up in error messages.
-fn display_url(url: &str) -> String {
-    match url::Url::parse(url) {
-        Ok(parsed) => {
-            let port = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
-            format!(
-                "{}://{}{}{}",
-                parsed.scheme(),
-                parsed.host_str().unwrap_or(""),
-                port,
-                parsed.path()
-            )
-        }
-        Err(_) => url.to_string(),
-    }
-}
-
-/// Shared HTTP helper: sets browser headers, checks status, parses JSON.
-/// Retries a few times on rate-limit/transient proxy responses.
+/// Fetch JSON from the provider, reusing the process-wide HTTP client and
+/// retrying rate-limit/transient proxy responses.
 pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
-    let client = reqwest::Client::builder()
-        .user_agent(BROWSER_UA)
-        .timeout(std::time::Duration::from_secs(30))
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
+    // Some IPTV servers require a Referer, so fall back to localhost when the
+    // URL cannot be parsed rather than omitting the header entirely.
     let referer = url::Url::parse(url)
-        .ok()
         .map(|u| u.origin().ascii_serialization())
-        .unwrap_or_else(|| "http://localhost/".to_string());
+        .unwrap_or_else(|_| "http://localhost/".to_string());
 
-    let shown_url = display_url(url);
-    let mut last_error = format!("Request to {} failed", shown_url);
-    const MAX_ATTEMPTS: u32 = 5;
+    let text = http::get_text(
+        url,
+        "application/json, text/plain, */*",
+        Some(&referer),
+        None,
+        http::RetryPolicy::exponential(5, 1000),
+    )
+    .await?;
 
-    for attempt in 0..MAX_ATTEMPTS {
-        if attempt > 0 {
-            // Exponential backoff: 1s, 2s, 4s, 8s
-            let delay = 1000 * 2u64.pow(attempt - 1);
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        }
-
-        let resp = match client
-            .get(url)
-            .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", &referer)
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(e) => {
-                if e.is_builder() {
-                    return Err(format!("Invalid request URL '{}': {}", shown_url, e));
-                }
-                last_error = format!("Network error: {} (url: {})", e, shown_url);
-                if (e.is_timeout() || e.is_connect()) && attempt + 1 < MAX_ATTEMPTS {
-                    continue;
-                }
-                return Err(last_error);
-            }
-        };
-
-        let status = resp.status();
-        if status.is_success() {
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| format!("Failed to read response from {}: {}", shown_url, e))?;
-            if text.trim().is_empty() {
-                return Err(format!(
-                    "Server returned an empty response for {}",
-                    shown_url
-                ));
-            }
-            return serde_json::from_str::<T>(&text)
-                .map_err(|e| format!("Failed to parse response from {}: {}", shown_url, e));
-        }
-
-        // 461 is used by some IPTV CDN proxies to signal rate limiting.
-        let code = status.as_u16();
-        last_error = format!("Server returned HTTP {} for {}", status, shown_url);
-        if matches!(code, 429 | 461 | 502 | 503 | 504) && attempt + 1 < MAX_ATTEMPTS {
-            continue;
-        }
-        return Err(last_error);
-    }
-
-    Err(last_error)
+    serde_json::from_str::<T>(&text).map_err(|e| {
+        format!(
+            "Failed to parse response from {}: {}",
+            http::display_url(url),
+            e
+        )
+    })
 }
 
 pub(crate) fn api_url(config: &ServerConfig, action: &str) -> Result<String> {
@@ -557,7 +494,7 @@ fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
         eprintln!(
             "[codec] probe failed for {}: {}",
-            display_url(url),
+            http::display_url(url),
             if err.is_empty() {
                 "ffprobe error"
             } else {
@@ -577,7 +514,7 @@ fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
 
     eprintln!(
         "[codec] {} video={} profile={} {}x{} {} fps={} hdr={}/{} audio={} ch={} rate={}",
-        display_url(url),
+        http::display_url(url),
         if info.has_video {
             &info.video_codec
         } else {
@@ -674,7 +611,7 @@ async fn start_transcode_server(
         },
         options.max_height,
         options.hdr_tonemap,
-        display_url(&url)
+        http::display_url(&url)
     );
 
     // Find a free port
