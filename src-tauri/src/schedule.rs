@@ -58,13 +58,13 @@ pub struct Schedule {
 }
 
 /// Fetch and parse the fixtures published at `url`.
-pub async fn fetch_schedule(url: &str) -> Result<Schedule, String> {
+pub async fn fetch_schedule(url: &str) -> crate::Result<Schedule> {
     let html = fetch_html(url).await?;
     parse_schedule(&html)
 }
 
 /// GET the page with browser-like headers, retrying transient failures.
-async fn fetch_html(url: &str) -> Result<String, String> {
+async fn fetch_html(url: &str) -> crate::Result<String> {
     // The site sits behind a CDN that occasionally 502s; three attempts with
     // a short linear backoff are enough.
     crate::http::get_text(
@@ -367,7 +367,7 @@ fn kick_off(block: &str) -> i64 {
 }
 
 /// Parse a LiveOnSat page into its fixtures.
-pub fn parse_schedule(html: &str) -> Result<Schedule, String> {
+pub fn parse_schedule(html: &str) -> crate::Result<Schedule> {
     let mut marks: Vec<usize> = Vec::new();
     let mut cursor = 0usize;
     while let Some(found) = html[cursor..].find("comp_head") {
@@ -413,9 +413,7 @@ pub fn parse_schedule(html: &str) -> Result<Schedule, String> {
 
     // A changed layout would otherwise surface as a confusing empty list.
     if fixtures.is_empty() {
-        return Err(
-            "No fixtures found on LiveOnSat - the page layout may have changed.".to_string(),
-        );
+        return Err("No fixtures found on LiveOnSat - the page layout may have changed.".into());
     }
 
     // Kick-off order; stable so matches inside the same minute keep their
@@ -530,7 +528,10 @@ mod tests {
     #[test]
     fn errors_when_the_layout_changes() {
         let err = parse_schedule("<html><body>nothing here</body></html>").unwrap_err();
-        assert!(err.contains("No fixtures found"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("No fixtures found"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
