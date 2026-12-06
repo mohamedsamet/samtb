@@ -25,7 +25,7 @@
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use strsim::normalized_levenshtein;
 use tauri::State;
 use unicode_normalization::char::is_combining_mark;
@@ -337,7 +337,10 @@ fn replace_phrases(text: &str, phrases: &[(&str, &str)]) -> String {
 /// `NUMBER_WORDS` is folded in on top: `deux` -> `2` keeps the token's own
 /// identity (it is not a country), so a lookup miss just returns the token
 /// unchanged and number words never mask a real country code.
-fn alias_map() -> HashMap<&'static str, &'static str> {
+///
+/// The table is immutable and small but read on every query and every index
+/// build, so build it once for the process instead of per call.
+static ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let mut map = HashMap::new();
     for group in ALIAS_GROUPS {
         let canonical = group[0];
@@ -349,7 +352,7 @@ fn alias_map() -> HashMap<&'static str, &'static str> {
         map.insert(*word, *digit);
     }
     map
-}
+});
 
 /// Read the provider's leading country tag, if the name has one.
 ///
@@ -373,30 +376,46 @@ fn provider_country(name: &str) -> Option<&str> {
     Some(tag)
 }
 
-fn is_noise(token: &str) -> bool {
-    NOISE_TOKENS.contains(&token)
-}
-
 /// Collapse a token through the alias table (identity when absent).
-fn canonical<'a>(token: &'a str, aliases: &HashMap<&'static str, &'a str>) -> String {
-    aliases
+fn canonical(token: &str) -> String {
+    ALIASES
         .get(token)
         .map(|c| (*c).to_string())
         .unwrap_or_else(|| token.to_string())
 }
 
+/// Is `concept` a country alias-group canonical? Used both to collect a
+/// name's countries and to validate the provider's `|XX|` tag, so the two
+/// paths can never disagree about what counts as a country.
+fn is_country(concept: &str) -> bool {
+    ALIASES.get(concept).is_some_and(|canon| *canon == concept)
+}
+
+/// Non-noise `(concept, raw token)` pairs of a normalized name, deduplicated
+/// by concept so `FRANCE FR` does not double-count.
+///
+/// The query side and the index side must see a name the same way; keeping
+/// one tokenizer means they cannot drift apart.
+fn tokenize(normalized: &str) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    let mut terms = Vec::new();
+    for token in normalized.split_whitespace() {
+        if NOISE_TOKENS.contains(&token) {
+            continue;
+        }
+        let concept = canonical(token);
+        if seen.insert(concept.clone()) {
+            terms.push((concept, token.to_string()));
+        }
+    }
+    terms
+}
+
 /// Country concepts of a canonical token set (empty when none applies).
-fn countries_of(
-    concepts: &HashSet<String>,
-    aliases: &HashMap<&'static str, &'static str>,
-) -> HashSet<String> {
+fn countries_of(concepts: &HashSet<String>) -> HashSet<String> {
     concepts
         .iter()
-        .filter(|c| {
-            aliases
-                .get(c.as_str())
-                .is_some_and(|canon| *canon == c.as_str())
-        })
+        .filter(|concept| is_country(concept))
         .cloned()
         .collect()
 }
@@ -416,21 +435,11 @@ fn is_mena_fr_conflict(query: &HashSet<String>, entry: &HashSet<String>) -> bool
 }
 
 impl Query {
-    fn parse(name: &str, aliases: &HashMap<&'static str, &'static str>) -> Query {
+    fn parse(name: &str) -> Query {
         let whole = normalize(name);
-        let mut terms = Vec::new();
-        let mut concepts = HashSet::new();
-        for token in whole.split_whitespace() {
-            if is_noise(token) {
-                continue;
-            }
-            let concept = canonical(token, aliases);
-            // Keep one term per concept so `FRANCE FR` does not double-count.
-            if concepts.insert(concept.clone()) {
-                terms.push((concept, token.to_string()));
-            }
-        }
-        let countries = countries_of(&concepts, aliases);
+        let terms = tokenize(&whole);
+        let concepts: HashSet<String> = terms.iter().map(|(concept, _)| concept.clone()).collect();
+        let countries = countries_of(&concepts);
         Query {
             terms,
             countries,
@@ -445,7 +454,6 @@ impl Query {
 
 impl ChannelIndex {
     pub fn build(streams: &[crate::api_types::Stream]) -> ChannelIndex {
-        let aliases = alias_map();
         let mut entries = Vec::with_capacity(streams.len());
         let mut postings: HashMap<String, Vec<usize>> = HashMap::new();
 
@@ -457,24 +465,20 @@ impl ChannelIndex {
                 continue;
             }
             let normalized = normalize(&stream.name);
-            let mut concepts = HashSet::new();
-            let mut tokens = Vec::new();
-            for token in normalized.split_whitespace() {
-                if is_noise(token) {
-                    continue;
-                }
-                let concept = canonical(token, &aliases);
-                if concepts.insert(concept.clone()) {
-                    tokens.push(token.to_string());
-                }
+            let terms = tokenize(&normalized);
+            let mut tokens = Vec::with_capacity(terms.len());
+            let mut concepts = HashSet::with_capacity(terms.len());
+            for (concept, token) in terms {
+                concepts.insert(concept);
+                tokens.push(token);
             }
             // The `|CH|`-style country tag survives as a concept even though
             // its letters are a noise word mid-name: without it a Swiss feed
             // such as `|CH| RTS Deux` carries no country at all.
             let mut tag_countries = HashSet::new();
             if let Some(tag) = provider_country(&stream.name) {
-                let concept = canonical(&tag.to_lowercase(), &aliases);
-                if aliases.get(concept.as_str()).copied() == Some(concept.as_str()) {
+                let concept = canonical(&tag.to_lowercase());
+                if is_country(&concept) {
                     tag_countries.insert(concept.clone());
                 }
                 concepts.insert(concept);
@@ -559,37 +563,39 @@ impl ChannelIndex {
     /// Score every candidate against the query; returns the best matches
     /// above `MIN_SCORE`, FHD first on ties.
     pub fn query(&self, name: &str) -> Vec<ChannelMatch> {
-        let aliases = alias_map();
-        let query = Query::parse(name, &aliases);
+        let query = Query::parse(name);
         if query.is_empty() {
             return Vec::new();
         }
 
-        let mut scored: Vec<ChannelMatch> = Vec::new();
+        let mut scored: Vec<(Quality, ChannelMatch)> = Vec::new();
         for position in self.candidates(&query) {
             let entry = &self.entries[position];
             if let Some(score) = self.score(entry, &query) {
-                scored.push(ChannelMatch {
-                    stream_id: entry.stream_id,
-                    name: entry.name.clone(),
-                    stream_icon: entry.stream_icon.clone(),
-                    score,
-                    quality: entry.quality.label().to_string(),
-                });
+                scored.push((
+                    entry.quality,
+                    ChannelMatch {
+                        stream_id: entry.stream_id,
+                        name: entry.name.clone(),
+                        stream_icon: entry.stream_icon.clone(),
+                        score,
+                        quality: entry.quality.label().to_string(),
+                    },
+                ));
             }
         }
 
         // Confidence first, then quality: equal matches surface the FHD
         // feed (requirement: always prefer FHD when several choices exist).
-        scored.sort_by(|a, b| {
+        scored.sort_by(|(a_quality, a), (b_quality, b)| {
             b.score
                 .partial_cmp(&a.score)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| quality_rank(&b.quality).cmp(&quality_rank(&a.quality)))
+                .then_with(|| b_quality.cmp(a_quality))
                 .then_with(|| natural_cmp(&a.name, &b.name))
         });
         scored.truncate(MAX_MATCHES);
-        scored
+        scored.into_iter().map(|(_, matched)| matched).collect()
     }
 
     fn score(&self, entry: &Entry, query: &Query) -> Option<f32> {
@@ -683,16 +689,6 @@ impl ChannelIndex {
             }
         }
         best
-    }
-}
-
-fn quality_rank(label: &str) -> u8 {
-    match label {
-        "fhd" => 4,
-        "uhd" => 3,
-        "hd" => 2,
-        "sd" => 1,
-        _ => 0,
     }
 }
 
@@ -976,6 +972,24 @@ mod tests {
         let idx = index(&["beIN SPORTS 1 FHD"]);
         assert!(idx.query("").is_empty());
         assert!(idx.query("HD FHD 4K").is_empty());
+    }
+
+    #[test]
+    fn tokenizer_deduplicates_by_concept_and_keeps_raw_token() {
+        // `FRANCE FR` is one concept; the first spelling is kept for the
+        // positional rules, and the second does not double-count.
+        assert_eq!(
+            tokenize(&normalize("FRANCE FR")),
+            vec![("fr".to_string(), "france".to_string())]
+        );
+        // Number words collapse to the digit but keep the raw spelling.
+        assert_eq!(
+            tokenize(&normalize("RTS Deux")),
+            vec![
+                ("rts".to_string(), "rts".to_string()),
+                ("2".to_string(), "deux".to_string()),
+            ]
+        );
     }
 
     #[test]
