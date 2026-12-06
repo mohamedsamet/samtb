@@ -421,6 +421,13 @@ async fn get_series_url(config: ServerConfig, stream_id: i32, extension: String)
 
 #[command]
 async fn probe_media_duration(url: String) -> Result<f64> {
+    // ffprobe can take up to its own timeout, so keep it off the async workers.
+    tokio::task::spawn_blocking(move || probe_media_duration_blocking(&url))
+        .await
+        .map_err(|e| format!("ffprobe task failed: {}", e))?
+}
+
+fn probe_media_duration_blocking(url: &str) -> Result<f64> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -431,7 +438,7 @@ async fn probe_media_duration(url: String) -> Result<f64> {
             "format=duration",
             "-of",
             "default=noprint_wrappers=1:nokey=1",
-            &url,
+            url,
         ])
         .output()
         .map_err(|e| format!("Failed to run ffprobe: {}", e))?;
@@ -521,6 +528,14 @@ fn parse_stream_info(json: &serde_json::Value) -> StreamInfo {
 /// Logs the result so unsupported codecs are visible in the terminal.
 #[command]
 async fn probe_stream_info(url: String) -> Result<StreamInfo> {
+    // ffprobe may block for the full `-rw_timeout`, so keep it off the async
+    // workers.
+    tokio::task::spawn_blocking(move || probe_stream_info_blocking(&url))
+        .await
+        .map_err(|e| format!("ffprobe task failed: {}", e))?
+}
+
+fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -533,7 +548,7 @@ async fn probe_stream_info(url: String) -> Result<StreamInfo> {
             "-show_format",
             "-of",
             "json",
-            &url,
+            url,
         ])
         .output()
         .map_err(|e| format!("Failed to run ffprobe: {}", e))?;
@@ -542,7 +557,7 @@ async fn probe_stream_info(url: String) -> Result<StreamInfo> {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
         eprintln!(
             "[codec] probe failed for {}: {}",
-            display_url(&url),
+            display_url(url),
             if err.is_empty() {
                 "ffprobe error"
             } else {
@@ -562,7 +577,7 @@ async fn probe_stream_info(url: String) -> Result<StreamInfo> {
 
     eprintln!(
         "[codec] {} video={} profile={} {}x{} {} fps={} hdr={}/{} audio={} ch={} rate={}",
-        display_url(&url),
+        display_url(url),
         if info.has_video {
             &info.video_codec
         } else {
@@ -665,64 +680,79 @@ async fn start_transcode_server(
     // Find a free port
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to bind local port: {}", e))?;
-    let port = listener.local_addr().unwrap().port();
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read local port: {}", e))?
+        .port();
     drop(listener);
 
-    let state: tauri::State<'_, Arc<Mutex<Option<TranscodeServer>>>> = app.state();
-    let mut guard = state.lock().unwrap();
+    let state = app
+        .state::<Arc<Mutex<Option<TranscodeServer>>>>()
+        .inner()
+        .clone();
 
-    // Stop any existing server. The accept loop polls a stop flag so join()
-    // cannot block forever on a connection that never arrives.
-    if let Some(server) = guard.take() {
-        server.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = server.handle {
-            let _ = handle.join();
-        }
-    }
+    // Joining the previous accept loop and spawning the replacement thread are
+    // blocking, so run them off the async runtime.
+    tokio::task::spawn_blocking(move || {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "transcode server lock poisoned".to_string())?;
 
-    let url_clone = url.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_clone = stop.clone();
-    let handle = std::thread::spawn(move || {
-        use std::io::ErrorKind;
-        use std::net::TcpListener;
-        use std::thread;
-        use std::time::Duration;
-
-        let listener = match TcpListener::bind(format!("127.0.0.1:{}", port)) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("Transcode server bind error: {}", e);
-                return;
+        // Stop any existing server. The accept loop polls a stop flag so join()
+        // cannot block forever on a connection that never arrives.
+        if let Some(server) = guard.take() {
+            server.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = server.handle {
+                let _ = handle.join();
             }
-        };
-        let _ = listener.set_nonblocking(true);
+        }
 
-        while !stop_clone.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let url = url_clone.clone();
-                    thread::spawn(move || {
-                        handle_client(&mut stream, &url, options);
-                    });
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
-                }
+        let url_clone = url.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let handle = std::thread::spawn(move || {
+            use std::io::ErrorKind;
+            use std::net::TcpListener;
+            use std::thread;
+            use std::time::Duration;
+
+            let listener = match TcpListener::bind(format!("127.0.0.1:{}", port)) {
+                Ok(l) => l,
                 Err(e) => {
-                    eprintln!("Accept error: {}", e);
-                    break;
+                    eprintln!("Transcode server bind error: {}", e);
+                    return;
+                }
+            };
+            let _ = listener.set_nonblocking(true);
+
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let url = url_clone.clone();
+                        thread::spawn(move || {
+                            handle_client(&mut stream, &url, options);
+                        });
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => {
+                        eprintln!("Accept error: {}", e);
+                        break;
+                    }
                 }
             }
-        }
-    });
+        });
 
-    *guard = Some(TranscodeServer {
-        handle: Some(handle),
-        stop,
-    });
+        *guard = Some(TranscodeServer {
+            handle: Some(handle),
+            stop,
+        });
 
-    Ok(format!("http://127.0.0.1:{}/stream", port))
+        Ok::<String, String>(format!("http://127.0.0.1:{}/stream", port))
+    })
+    .await
+    .map_err(|e| format!("transcode task failed: {}", e))?
 }
 
 fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: TranscodeOptions) {
