@@ -73,6 +73,7 @@ async fn fetch_html(url: &str) -> crate::Result<String> {
         None,
         Some("en-US,en;q=0.9"),
         crate::http::RetryPolicy::linear(3, 750),
+        None,
     )
     .await
 }

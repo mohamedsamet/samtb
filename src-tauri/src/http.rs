@@ -77,12 +77,17 @@ impl RetryPolicy {
 
 /// GET `url` and return the body as text, retrying transient network,
 /// rate-limit and empty-body failures according to `retry`.
+///
+/// `timeout` overrides the client-wide 30 s cap for this request only. Bulk
+/// catalog responses (every movie / every series) can be tens of megabytes on
+/// large providers, so they pass a longer value; small calls pass `None`.
 pub(crate) async fn get_text(
     url: &str,
     accept: &str,
     referer: Option<&str>,
     language: Option<&str>,
     retry: RetryPolicy,
+    timeout: Option<Duration>,
 ) -> crate::Result<String> {
     let client = client()?;
     let shown_url = display_url(url);
@@ -94,6 +99,9 @@ pub(crate) async fn get_text(
         }
 
         let mut request = client.get(url).header("Accept", accept);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
         if let Some(referer) = referer {
             request = request.header("Referer", referer);
         }

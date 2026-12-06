@@ -5,6 +5,7 @@
 //! wrappers. Keeping them together means the provider contract has one home.
 
 use serde::de::DeserializeOwned;
+use std::time::Duration;
 use tauri::command;
 
 use crate::api_types::*;
@@ -45,9 +46,23 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     Ok(base)
 }
 
+/// Movies and series catalogs dwarf the category lists: a large provider can
+/// return tens of megabytes for `/get_vod_streams` or `/get_series` with no
+/// category filter. Downloading that legitimately takes longer than the shared
+/// 30 s cap, so the VOD/series endpoints get a 60 s budget instead.
+const BULK_CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Fetch JSON from the provider, reusing the process-wide HTTP client and
 /// retrying rate-limit/transient proxy responses.
 pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
+    api_get_with_timeout(url, None).await
+}
+
+/// `api_get` with an optional per-request timeout override.
+async fn api_get_with_timeout<T: DeserializeOwned>(
+    url: &str,
+    timeout: Option<Duration>,
+) -> Result<T> {
     // Some IPTV servers require a Referer, so fall back to localhost when the
     // URL cannot be parsed rather than omitting the header entirely.
     let referer = url::Url::parse(url)
@@ -60,6 +75,7 @@ pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
         Some(&referer),
         None,
         http::RetryPolicy::exponential(5, 1000),
+        timeout,
     )
     .await?;
 
@@ -136,14 +152,14 @@ pub async fn get_all_live_streams(config: ServerConfig) -> Result<Vec<Stream>> {
 #[command]
 pub async fn get_all_vod_streams(config: ServerConfig) -> Result<Vec<VodStream>> {
     let url = api_url(&config, "get_vod_streams")?;
-    api_get(&url).await
+    api_get_with_timeout(&url, Some(BULK_CATALOG_TIMEOUT)).await
 }
 
 /// Fetch every series at once for global series search.
 #[command]
 pub async fn get_all_series_streams(config: ServerConfig) -> Result<Vec<SeriesStream>> {
     let url = api_url(&config, "get_series")?;
-    api_get(&url).await
+    api_get_with_timeout(&url, Some(BULK_CATALOG_TIMEOUT)).await
 }
 
 #[command]
@@ -153,7 +169,7 @@ pub async fn get_vod_streams(config: ServerConfig, category_id: String) -> Resul
         api_url(&config, "get_vod_streams")?,
         urlencoding::encode(&category_id)
     );
-    api_get(&url).await
+    api_get_with_timeout(&url, Some(BULK_CATALOG_TIMEOUT)).await
 }
 
 #[command]
@@ -166,7 +182,7 @@ pub async fn get_series_streams(
         api_url(&config, "get_series")?,
         urlencoding::encode(&category_id)
     );
-    api_get(&url).await
+    api_get_with_timeout(&url, Some(BULK_CATALOG_TIMEOUT)).await
 }
 
 #[command]
@@ -176,7 +192,7 @@ pub async fn get_series_info(config: ServerConfig, series_id: i32) -> Result<Ser
         api_url(&config, "get_series_info")?,
         series_id
     );
-    let raw: RawSeriesInfo = api_get(&url).await?;
+    let raw: RawSeriesInfo = api_get_with_timeout(&url, Some(BULK_CATALOG_TIMEOUT)).await?;
     Ok(raw.into_series_info())
 }
 
