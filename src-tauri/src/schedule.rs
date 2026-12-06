@@ -65,60 +65,16 @@ pub async fn fetch_schedule(url: &str) -> Result<Schedule, String> {
 
 /// GET the page with browser-like headers, retrying transient failures.
 async fn fetch_html(url: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .user_agent(crate::BROWSER_UA)
-        .timeout(std::time::Duration::from_secs(30))
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-
-    let mut last_error = format!("Request to {} failed", url);
-    const MAX_ATTEMPTS: u32 = 3;
-
-    for attempt in 0..MAX_ATTEMPTS {
-        if attempt > 0 {
-            // The site sits behind a CDN that occasionally 502s; back off briefly.
-            tokio::time::sleep(std::time::Duration::from_millis(750 * attempt as u64)).await;
-        }
-
-        let resp = match client
-            .get(url)
-            .header(
-                "Accept",
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            )
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .send()
-            .await
-        {
-            Ok(resp) => resp,
-            Err(e) => {
-                last_error = format!("Network error while fetching the fixture page: {}", e);
-                continue;
-            }
-        };
-
-        let status = resp.status();
-        if status.is_success() {
-            let text = resp
-                .text()
-                .await
-                .map_err(|e| format!("Failed to read LiveOnSat response: {}", e))?;
-            if text.trim().is_empty() {
-                last_error = "LiveOnSat returned an empty page".to_string();
-                continue;
-            }
-            return Ok(text);
-        }
-
-        last_error = format!("LiveOnSat returned HTTP {}", status);
-        if matches!(status.as_u16(), 429 | 502 | 503 | 504) {
-            continue;
-        }
-        return Err(last_error);
-    }
-
-    Err(last_error)
+    // The site sits behind a CDN that occasionally 502s; three attempts with
+    // a short linear backoff are enough.
+    crate::http::get_text(
+        url,
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        None,
+        Some("en-US,en;q=0.9"),
+        crate::http::RetryPolicy::linear(3, 750),
+    )
+    .await
 }
 
 /// Slice `h[from..]` starting after `marker`, then past the next `>`,
