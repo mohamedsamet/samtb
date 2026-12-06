@@ -2095,8 +2095,8 @@ body {
   background: rgba(255, 59, 48, 0.1);
 }
 
-/* Right-hand side of a row: league (live rows only), channel count and the
-   chevron that says the row opens something. */
+/* Right-hand side of a row: channel count and the chevron that says the row
+   opens something. */
 .football-rowmeta {
   margin-left: auto;
   display: flex;
@@ -2105,13 +2105,15 @@ body {
   min-width: 0;
 }
 
-/* League for a live match, which has been lifted out of its own group. */
+/* League column, left of the teams. A fixed width puts every team name on the
+   same vertical line, whether the row sits inside a league group (column left
+   empty) or in the pinned live block (league spelled out here). */
 .football-comp {
-  min-width: 0;
+  flex: 0 0 150px;
+  width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  text-align: right;
   font-size: 0.78rem;
   color: var(--text-secondary);
 }
@@ -2448,5 +2450,11 @@ body {
   .football-toolbar {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  /* Narrow screens cannot spare 150px for a mostly-empty league column. */
+  .football-comp {
+    flex-basis: 96px;
+    width: 96px;
   }
 }

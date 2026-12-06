@@ -2777,17 +2777,20 @@
                         title={isLive ? 'Live' : undefined}
                       ></span>
                       <span class="football-time">{formatKickOff(fixture.timestamp, now)}</span>
+                      <!-- League column, left of the teams. Live rows have been
+                           lifted out of their competition group, so they carry
+                           the league here; other rows keep the column empty so
+                           every team name starts on the same line. -->
+                      <span
+                        class="football-comp"
+                        title={section.live ? fixture.competition : undefined}
+                      >{section.live ? fixture.competition : ''}</span>
                       <span class="football-teams">
                         <span class="football-team home">{fixture.home}</span>
                         <span class="football-vs">v</span>
                         <span class="football-team away">{fixture.away}</span>
                       </span>
                       <span class="football-rowmeta">
-                        {#if section.live}
-                          <!-- Pulled out of its league group, so the league is
-                               spelled out here instead of in a header above. -->
-                          <span class="football-comp">{fixture.competition}</span>
-                        {/if}
                         <span class="football-chcount" title="{fixture.channels.length} channel(s)">
                           {fixture.channels.length}
                         </span>
