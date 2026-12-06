@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{command, Manager};
+use tracing::{error, info};
 
 use crate::{http, AppError, Result, BROWSER_UA};
 
@@ -54,7 +55,7 @@ pub async fn get_transcode_url(
         hdr_tonemap: hdr_tonemap.unwrap_or(false),
     };
     if let Some(reason) = reason.as_deref() {
-        eprintln!("[codec] proxy requested: {}", reason);
+        info!(reason = %reason, "proxy requested");
     }
     start_transcode_server(url, options, app).await
 }
@@ -64,16 +65,16 @@ async fn start_transcode_server(
     options: TranscodeOptions,
     app: tauri::AppHandle,
 ) -> Result<String> {
-    eprintln!(
-        "[transcode] mode={} max_height={} hdr_tonemap={} url={}",
-        if options.transcode_video {
+    info!(
+        mode = if options.transcode_video {
             "video"
         } else {
             "remux"
         },
-        options.max_height,
-        options.hdr_tonemap,
-        http::display_url(&url)
+        max_height = options.max_height,
+        hdr_tonemap = options.hdr_tonemap,
+        url = %http::display_stream_url(&url),
+        "starting transcode server"
     );
 
     // Find a free port
@@ -118,7 +119,7 @@ async fn start_transcode_server(
             let listener = match TcpListener::bind(format!("127.0.0.1:{}", port)) {
                 Ok(l) => l,
                 Err(e) => {
-                    eprintln!("Transcode server bind error: {}", e);
+                    error!(error = %e, "transcode server bind error");
                     return;
                 }
             };
@@ -136,7 +137,7 @@ async fn start_transcode_server(
                         thread::sleep(Duration::from_millis(50));
                     }
                     Err(e) => {
-                        eprintln!("Accept error: {}", e);
+                        error!(error = %e, "transcode accept error");
                         break;
                     }
                 }

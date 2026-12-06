@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_store::StoreExt;
+use tracing::warn;
 
 const STORE_FILE: &str = "catalog.json";
 const SNAPSHOT_KEY: &str = "snapshot";
@@ -445,7 +446,7 @@ pub async fn refresh_catalog(
     store.save().map_err(|e| e.to_string())?;
 
     if let Err(e) = app.emit(REFRESH_EVENT, &report) {
-        eprintln!("[catalog] failed to emit refresh event: {e}");
+        warn!(error = %e, "failed to emit catalog refresh event");
     }
     Ok(report)
 }
