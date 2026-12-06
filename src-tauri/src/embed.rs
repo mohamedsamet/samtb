@@ -59,7 +59,9 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
     use x11rb::COPY_DEPTH_FROM_PARENT;
 
     let parent = parent_xid(&app)?;
-    let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
+    let mut guard = EMBEDDED
+        .lock()
+        .map_err(|_| "embed lock poisoned".to_string())?;
 
     let need_create = match guard.as_ref() {
         Some(existing) => existing.parent != parent,
@@ -102,10 +104,10 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
             .configure_window(
                 existing.window,
                 &ConfigureWindowAux::new()
-                    .x(rect.x as i32)
-                    .y(rect.y as i32)
-                    .width(rect.width as u32)
-                    .height(rect.height as u32)
+                    .x(rect.x)
+                    .y(rect.y)
+                    .width(rect.width)
+                    .height(rect.height)
                     .stack_mode(StackMode::ABOVE),
             )
             .map_err(|e| e.to_string())?;
@@ -126,17 +128,19 @@ pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
 
-    let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
+    let mut guard = EMBEDDED
+        .lock()
+        .map_err(|_| "embed lock poisoned".to_string())?;
     if let Some(existing) = guard.as_mut() {
         existing
             .connection
             .configure_window(
                 existing.window,
                 &ConfigureWindowAux::new()
-                    .x(rect.x as i32)
-                    .y(rect.y as i32)
-                    .width(rect.width as u32)
-                    .height(rect.height as u32)
+                    .x(rect.x)
+                    .y(rect.y)
+                    .width(rect.width)
+                    .height(rect.height)
                     .stack_mode(StackMode::ABOVE),
             )
             .map_err(|e| e.to_string())?;
@@ -167,7 +171,9 @@ pub fn embed_hide() -> Result<(), String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
 
-    let mut guard = EMBEDDED.lock().map_err(|_| "embed lock poisoned".to_string())?;
+    let mut guard = EMBEDDED
+        .lock()
+        .map_err(|_| "embed lock poisoned".to_string())?;
     if let Some(existing) = guard.take() {
         let _ = existing.connection.unmap_window(existing.window);
         let _ = existing.connection.destroy_window(existing.window);

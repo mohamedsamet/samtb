@@ -10,6 +10,9 @@ src-tauri/gen/
 .DS_Store
 *.log
 
+# OpenCode project-local skills (cloned repositories)
+.opencode/
+
 # mpv local install (scripts/setup-mpv.sh)
 tools/mpv/
 tools/.apt-cache/
