@@ -5,6 +5,7 @@
 
 use std::process::Command;
 use tauri::command;
+use tracing::{info, warn};
 
 use crate::{http, Result, BROWSER_UA};
 
@@ -16,6 +17,7 @@ pub async fn probe_media_duration(url: String) -> Result<f64> {
         .map_err(|e| format!("ffprobe task failed: {}", e))?
 }
 
+#[tracing::instrument(skip_all, fields(url = %http::display_stream_url(url)))]
 fn probe_media_duration_blocking(url: &str) -> Result<f64> {
     let output = Command::new("ffprobe")
         .args([
@@ -77,6 +79,15 @@ fn json_u32(value: &serde_json::Value, key: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Empty probe values are logged as `-` so the summary line stays aligned.
+fn or_dash(value: &str) -> &str {
+    if value.is_empty() {
+        "-"
+    } else {
+        value
+    }
+}
+
 /// Map ffprobe JSON to `StreamInfo` (first video and first audio stream).
 fn parse_stream_info(json: &serde_json::Value) -> StreamInfo {
     let empty = Vec::new();
@@ -124,6 +135,7 @@ pub async fn probe_stream_info(url: String) -> Result<StreamInfo> {
         .map_err(|e| format!("ffprobe task failed: {}", e))?
 }
 
+#[tracing::instrument(skip_all, fields(url = %http::display_stream_url(url)))]
 fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
     let output = Command::new("ffprobe")
         .args([
@@ -144,14 +156,9 @@ fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
 
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        eprintln!(
-            "[codec] probe failed for {}: {}",
-            http::display_url(url),
-            if err.is_empty() {
-                "ffprobe error"
-            } else {
-                &err
-            }
+        warn!(
+            error = %if err.is_empty() { "ffprobe error" } else { err.as_str() },
+            "ffprobe could not probe the stream"
         );
         let message = if err.is_empty() {
             "ffprobe could not read the stream".to_string()
@@ -165,44 +172,21 @@ fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
         .map_err(|e| format!("Invalid ffprobe JSON: {}", e))?;
     let info = parse_stream_info(&json);
 
-    eprintln!(
-        "[codec] {} video={} profile={} {}x{} {} fps={} hdr={}/{} audio={} ch={} rate={}",
-        http::display_url(url),
-        if info.has_video {
-            &info.video_codec
-        } else {
-            "none"
-        },
-        if info.video_profile.is_empty() {
-            "-"
-        } else {
-            &info.video_profile
-        },
-        info.width,
-        info.height,
-        if info.pix_fmt.is_empty() {
-            "-"
-        } else {
-            &info.pix_fmt
-        },
-        if info.fps.is_empty() { "-" } else { &info.fps },
-        if info.color_transfer.is_empty() {
-            "-"
-        } else {
-            &info.color_transfer
-        },
-        if info.color_primaries.is_empty() {
-            "-"
-        } else {
-            &info.color_primaries
-        },
-        if info.has_audio {
-            &info.audio_codec
-        } else {
-            "none"
-        },
-        info.audio_channels,
-        info.audio_sample_rate
+    info!(
+        has_video = info.has_video,
+        video_codec = %if info.has_video { info.video_codec.as_str() } else { "none" },
+        video_profile = %or_dash(&info.video_profile),
+        width = info.width,
+        height = info.height,
+        pix_fmt = %or_dash(&info.pix_fmt),
+        fps = %or_dash(&info.fps),
+        color_transfer = %or_dash(&info.color_transfer),
+        color_primaries = %or_dash(&info.color_primaries),
+        has_audio = info.has_audio,
+        audio_codec = %if info.has_audio { info.audio_codec.as_str() } else { "none" },
+        audio_channels = info.audio_channels,
+        audio_sample_rate = info.audio_sample_rate,
+        "stream probed"
     );
 
     Ok(info)

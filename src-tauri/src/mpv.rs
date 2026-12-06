@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tracing::{info, warn};
 
 use crate::BROWSER_UA;
 
@@ -159,15 +160,16 @@ pub fn mpv_available() -> MpvAvailability {
     match resolve_mpv_binary() {
         Some((binary, source)) => {
             let version = probe_version(&binary);
-            eprintln!(
-                "[mpv] available: {} ({}, {})",
-                binary.display(),
-                source,
-                if version.is_empty() {
-                    "unknown version"
-                } else {
-                    &version
-                }
+            let version_label = if version.is_empty() {
+                "unknown"
+            } else {
+                version.as_str()
+            };
+            info!(
+                binary = %binary.display(),
+                source = %source,
+                version = %version_label,
+                "mpv available"
             );
             MpvAvailability {
                 available: true,
@@ -177,7 +179,7 @@ pub fn mpv_available() -> MpvAvailability {
             }
         }
         None => {
-            eprintln!("[mpv] not found (install mpv or run scripts/setup-mpv.sh)");
+            warn!("mpv not found (install mpv or run scripts/setup-mpv.sh)");
             MpvAvailability {
                 available: false,
                 binary: String::new(),
