@@ -161,9 +161,31 @@ pub(crate) fn display_url(url: &str) -> String {
     }
 }
 
+/// Stream URLs carry the account credentials in the path
+/// (`/live/<user>/<password>/<id>.<ext>`), so `display_url` is not enough.
+/// Keep only the origin and the file extension for diagnostics.
+pub(crate) fn display_stream_url(url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return "<invalid url>".to_string();
+    };
+    let port = parsed.port().map(|p| format!(":{}", p)).unwrap_or_default();
+    let extension = parsed
+        .path()
+        .rsplit_once('.')
+        .map(|(_, extension)| format!("<redacted>.{}", extension))
+        .unwrap_or_else(|| "<redacted>".to_string());
+    format!(
+        "{}://{}{}/{}",
+        parsed.scheme(),
+        parsed.host_str().unwrap_or(""),
+        port,
+        extension
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{display_url, RetryPolicy};
+    use super::{display_stream_url, display_url, RetryPolicy};
     use std::time::Duration;
 
     #[test]
@@ -173,6 +195,23 @@ mod tests {
             "http://example.com:8080/live/u/p/1.ts"
         );
         assert_eq!(display_url("not a url"), "not a url");
+    }
+
+    #[test]
+    fn display_stream_url_redacts_credentials_in_the_path() {
+        assert_eq!(
+            display_stream_url("http://example.com:8080/live/alice/s3cret/1.ts"),
+            "http://example.com:8080/<redacted>.ts"
+        );
+        assert_eq!(
+            display_stream_url("https://example.com/movie/alice/s3cret/42.mkv"),
+            "https://example.com/<redacted>.mkv"
+        );
+        assert_eq!(
+            display_stream_url("http://example.com/live/alice/s3cret/1"),
+            "http://example.com/<redacted>"
+        );
+        assert_eq!(display_stream_url("not a url"), "<invalid url>");
     }
 
     #[test]

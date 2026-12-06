@@ -56,8 +56,23 @@ async fn get_nba_schedule() -> Result<schedule::Schedule> {
     schedule::fetch_schedule(schedule::NBA_URL).await
 }
 
+/// Initialize structured logging once, at process start. `RUST_LOG` overrides
+/// the default; without it the app logs at info and noisy dependencies stay at
+/// warn.
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("iptv_app=info,warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .compact()
+        .init();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_tracing();
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
@@ -84,7 +99,7 @@ pub fn run() {
                         _ => continue,
                     };
                     if let Err(e) = catalog::refresh_catalog(&config, &handle, false).await {
-                        eprintln!("[catalog] scheduled refresh failed: {e}");
+                        tracing::error!(error = %e, "scheduled catalog refresh failed");
                     }
                 }
             });
