@@ -329,12 +329,18 @@ pub fn stop_for_exit(controller: &mut MpvController) {
 
 #[tauri::command]
 pub async fn mpv_stop(app: AppHandle) -> Result<(), String> {
-    let state = app.state::<MpvState>();
-    let mut guard = state
-        .lock()
-        .map_err(|_| "mpv state lock poisoned".to_string())?;
-    stop_locked(&mut guard);
-    Ok(())
+    // `stop_locked` polls the child with a short sleep, so keep it off the
+    // async workers.
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<MpvState>();
+        let mut guard = state
+            .lock()
+            .map_err(|_| "mpv state lock poisoned".to_string())?;
+        stop_locked(&mut guard);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn referrer_for(url: &str) -> Option<String> {
