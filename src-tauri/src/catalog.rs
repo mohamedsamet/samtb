@@ -6,7 +6,8 @@
 //! requested.
 
 use crate::api_types::{SeriesStream, ServerConfig, Stream, VodStream};
-use crate::{api_get, api_url, normalize_base_url, Result};
+use crate::provider::{api_get, api_url, normalize_base_url};
+use crate::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
