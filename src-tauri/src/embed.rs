@@ -32,7 +32,7 @@ struct EmbeddedWindow {
 static EMBEDDED: Mutex<Option<EmbeddedWindow>> = Mutex::new(None);
 
 #[cfg(target_os = "linux")]
-fn parent_xid(app: &tauri::AppHandle) -> Result<u32, String> {
+fn parent_xid(app: &tauri::AppHandle) -> crate::Result<u32> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use tauri::Manager;
 
@@ -45,7 +45,7 @@ fn parent_xid(app: &tauri::AppHandle) -> Result<u32, String> {
     match handle.as_raw() {
         RawWindowHandle::Xlib(h) => Ok(h.window as u32),
         RawWindowHandle::Xcb(h) => Ok(h.window.get()),
-        _ => Err("window is not an X11 window (Wayland?)".to_string()),
+        _ => Err("window is not an X11 window (Wayland?)".into()),
     }
 }
 
@@ -53,7 +53,7 @@ fn parent_xid(app: &tauri::AppHandle) -> Result<u32, String> {
 /// Returns the X11 window ID as a string suitable for mpv's `--wid` option.
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, String> {
+pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> crate::Result<String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
     use x11rb::COPY_DEPTH_FROM_PARENT;
@@ -117,14 +117,14 @@ pub fn embed_prepare(app: tauri::AppHandle, rect: EmbedRect) -> Result<String, S
 
     match guard.as_ref() {
         Some(existing) => Ok(existing.window.to_string()),
-        None => Err("failed to create embedded window".to_string()),
+        None => Err("failed to create embedded window".into()),
     }
 }
 
 /// Move/resize the embedded window (call on window resize).
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
+pub fn embed_reposition(rect: EmbedRect) -> crate::Result<()> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
 
@@ -155,7 +155,7 @@ pub fn embed_reposition(rect: EmbedRect) -> Result<(), String> {
 /// X11 window to match the enlarged video stage.
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn embed_fullscreen(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+pub fn embed_fullscreen(app: tauri::AppHandle, enabled: bool) -> crate::Result<()> {
     use tauri::Manager;
     let main = app
         .get_webview_window("main")
@@ -167,7 +167,7 @@ pub fn embed_fullscreen(app: tauri::AppHandle, enabled: bool) -> Result<(), Stri
 /// Hide and unmap the embedded window.
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub fn embed_hide() -> Result<(), String> {
+pub fn embed_hide() -> crate::Result<()> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::*;
 
@@ -185,25 +185,25 @@ pub fn embed_hide() -> Result<(), String> {
 /// Non-Linux stub so the app still compiles everywhere.
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub fn embed_prepare(_app: tauri::AppHandle, _rect: EmbedRect) -> Result<String, String> {
+pub fn embed_prepare(_app: tauri::AppHandle, _rect: EmbedRect) -> crate::Result<String> {
     Ok(String::new())
 }
 
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub fn embed_reposition(_rect: EmbedRect) -> Result<(), String> {
+pub fn embed_reposition(_rect: EmbedRect) -> crate::Result<()> {
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub fn embed_hide() -> Result<(), String> {
+pub fn embed_hide() -> crate::Result<()> {
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub fn embed_fullscreen(_app: tauri::AppHandle, _enabled: bool) -> Result<(), String> {
+pub fn embed_fullscreen(_app: tauri::AppHandle, _enabled: bool) -> crate::Result<()> {
     Ok(())
 }
 

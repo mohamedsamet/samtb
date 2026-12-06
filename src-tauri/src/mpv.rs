@@ -192,13 +192,13 @@ pub fn mpv_available() -> MpvAvailability {
 // IPC helpers
 // ---------------------------------------------------------------------------
 
-fn send_raw(socket: &Path, payload: &Value) -> Result<Value, String> {
+fn send_raw(socket: &Path, payload: &Value) -> crate::Result<Value> {
     let mut stream = UnixStream::connect(socket)
         .map_err(|e| format!("Cannot connect to mpv IPC ({}): {}", socket.display(), e))?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
 
-    let mut line = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let mut line = serde_json::to_vec(payload)?;
     line.push(b'\n');
     stream
         .write_all(&line)
@@ -209,9 +209,9 @@ fn send_raw(socket: &Path, payload: &Value) -> Result<Value, String> {
     loop {
         buf.clear();
         match reader.read_line(&mut buf) {
-            Ok(0) => return Err("mpv closed the IPC connection".to_string()),
+            Ok(0) => return Err("mpv closed the IPC connection".into()),
             Ok(_) => {}
-            Err(e) => return Err(format!("Cannot read mpv reply: {}", e)),
+            Err(e) => return Err(format!("Cannot read mpv reply: {}", e).into()),
         }
         let trimmed = buf.trim();
         if trimmed.is_empty() {
@@ -239,17 +239,17 @@ fn send_no_reply(socket: &Path, payload: &Value) {
     }
 }
 
-fn command_blocking(socket: &Path, args: Vec<Value>) -> Result<Value, String> {
+fn command_blocking(socket: &Path, args: Vec<Value>) -> crate::Result<Value> {
     let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     let reply = send_raw(socket, &json!({ "command": args, "request_id": id }))?;
     match reply.get("error").and_then(|v| v.as_str()) {
         Some("success") => Ok(reply),
-        Some(err) => Err(format!("mpv command failed: {}", err)),
-        None => Err("mpv returned an unexpected reply".to_string()),
+        Some(err) => Err(format!("mpv command failed: {}", err).into()),
+        None => Err("mpv returned an unexpected reply".into()),
     }
 }
 
-fn current_socket(app: &AppHandle) -> Result<PathBuf, String> {
+fn current_socket(app: &AppHandle) -> crate::Result<PathBuf> {
     let state = app.state::<MpvState>();
     let guard = state
         .lock()
@@ -257,11 +257,11 @@ fn current_socket(app: &AppHandle) -> Result<PathBuf, String> {
     guard
         .socket_path
         .clone()
-        .ok_or_else(|| "mpv is not running".to_string())
+        .ok_or_else(|| "mpv is not running".into())
 }
 
 #[tauri::command]
-pub async fn mpv_command(app: AppHandle, args: Vec<Value>) -> Result<Value, String> {
+pub async fn mpv_command(app: AppHandle, args: Vec<Value>) -> crate::Result<Value> {
     let socket = current_socket(&app)?;
     tokio::task::spawn_blocking(move || command_blocking(&socket, args))
         .await
@@ -269,7 +269,7 @@ pub async fn mpv_command(app: AppHandle, args: Vec<Value>) -> Result<Value, Stri
 }
 
 #[tauri::command]
-pub async fn mpv_get_property(app: AppHandle, name: String) -> Result<Value, String> {
+pub async fn mpv_get_property(app: AppHandle, name: String) -> crate::Result<Value> {
     let socket = current_socket(&app)?;
     let reply = tokio::task::spawn_blocking(move || {
         command_blocking(&socket, vec![json!("get_property"), json!(name)])
@@ -280,7 +280,7 @@ pub async fn mpv_get_property(app: AppHandle, name: String) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn mpv_set_property(app: AppHandle, name: String, value: Value) -> Result<(), String> {
+pub async fn mpv_set_property(app: AppHandle, name: String, value: Value) -> crate::Result<()> {
     let socket = current_socket(&app)?;
     tokio::task::spawn_blocking(move || {
         command_blocking(&socket, vec![json!("set_property"), json!(name), value]).map(|_| ())
@@ -328,7 +328,7 @@ pub fn stop_for_exit(controller: &mut MpvController) {
 }
 
 #[tauri::command]
-pub async fn mpv_stop(app: AppHandle) -> Result<(), String> {
+pub async fn mpv_stop(app: AppHandle) -> crate::Result<()> {
     // `stop_locked` polls the child with a short sleep, so keep it off the
     // async workers.
     tokio::task::spawn_blocking(move || {
@@ -493,7 +493,7 @@ pub async fn mpv_start(
     title: Option<String>,
     start_time: Option<f64>,
     fullscreen: Option<bool>,
-) -> Result<MpvStartInfo, String> {
+) -> crate::Result<MpvStartInfo> {
     tokio::task::spawn_blocking(move || start_blocking(&app, url, title, start_time, fullscreen))
         .await
         .map_err(|e| e.to_string())?
@@ -505,7 +505,7 @@ fn start_blocking(
     title: Option<String>,
     start_time: Option<f64>,
     fullscreen: Option<bool>,
-) -> Result<MpvStartInfo, String> {
+) -> crate::Result<MpvStartInfo> {
     cleanup_stale_temp_files();
     let (binary, _source) = resolve_mpv_binary().ok_or_else(|| {
         "mpv is not installed. Run `scripts/setup-mpv.sh` from the project root, or install the `mpv` package."
@@ -578,7 +578,8 @@ fn start_blocking(
                 } else {
                     format!("\n{}", log)
                 }
-            ));
+            )
+            .into());
         }
 
         if let Ok(mut guard) = state.lock() {
@@ -595,7 +596,8 @@ fn start_blocking(
                         } else {
                             format!("\n{}", log)
                         }
-                    ));
+                    )
+                    .into());
                 }
             }
         }

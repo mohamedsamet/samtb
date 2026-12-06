@@ -28,10 +28,10 @@ static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         .map_err(|e| format!("Failed to build HTTP client: {}", e))
 });
 
-fn client() -> Result<&'static Client, String> {
+fn client() -> crate::Result<&'static Client> {
     match &*CLIENT {
         Ok(client) => Ok(client),
-        Err(error) => Err(error.clone()),
+        Err(error) => Err(error.clone().into()),
     }
 }
 
@@ -83,7 +83,7 @@ pub(crate) async fn get_text(
     referer: Option<&str>,
     language: Option<&str>,
     retry: RetryPolicy,
-) -> Result<String, String> {
+) -> crate::Result<String> {
     let client = client()?;
     let shown_url = display_url(url);
     let mut last_error = format!("Request to {} failed", shown_url);
@@ -105,7 +105,7 @@ pub(crate) async fn get_text(
             Ok(response) => response,
             Err(error) => {
                 if error.is_builder() {
-                    return Err(format!("Invalid request URL '{}': {}", shown_url, error));
+                    return Err(format!("Invalid request URL '{}': {}", shown_url, error).into());
                 }
                 last_error = format!("Network error: {} (url: {})", error, shown_url);
                 continue;
@@ -118,7 +118,7 @@ pub(crate) async fn get_text(
             if RETRYABLE_STATUSES.contains(&status.as_u16()) {
                 continue;
             }
-            return Err(last_error);
+            return Err(last_error.into());
         }
 
         let text = response
@@ -132,7 +132,7 @@ pub(crate) async fn get_text(
         return Ok(text);
     }
 
-    Err(last_error)
+    Err(last_error.into())
 }
 
 /// URL without the query string, so credentials never end up in error

@@ -763,13 +763,13 @@ fn fingerprint(streams: &[crate::api_types::Stream]) -> u64 {
 pub fn set_matcher_streams(
     cache: State<'_, MatcherCache>,
     streams: Vec<crate::api_types::Stream>,
-) -> u64 {
+) -> crate::Result<u64> {
     let key = fingerprint(&streams);
-    let mut guard = cache.0.lock().unwrap();
+    let mut guard = cache.0.lock()?;
     if guard.as_ref().map(|(k, _)| *k) != Some(key) {
         *guard = Some((key, ChannelIndex::build(&streams)));
     }
-    key
+    Ok(key)
 }
 
 /// Match every diffuser name against the indexed channel list.
@@ -780,8 +780,8 @@ pub fn set_matcher_streams(
 pub fn match_fixture_channels(
     cache: State<'_, MatcherCache>,
     names: Vec<String>,
-) -> Result<Vec<Vec<ChannelMatch>>, String> {
-    let guard = cache.0.lock().unwrap();
+) -> crate::Result<Vec<Vec<ChannelMatch>>> {
+    let guard = cache.0.lock()?;
     let index = &guard
         .as_ref()
         .ok_or_else(|| "channel index not built yet".to_string())?

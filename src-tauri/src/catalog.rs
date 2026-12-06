@@ -414,7 +414,7 @@ pub async fn refresh_catalog(
         && !should_refresh(latest.as_ref().map(|s| s.refreshed_at.as_str()), &today)
         && cached.is_some();
     if !force && up_to_date {
-        return Ok(cached.expect("up_to_date requires a cached report"));
+        return cached.ok_or_else(|| crate::AppError::msg("up_to_date requires a cached report"));
     }
 
     // A snapshot from a different server is never a valid baseline. Snapshots
@@ -434,22 +434,13 @@ pub async fn refresh_catalog(
 
     let mut reports = read_reports(&store);
     push_report(&mut reports, report.clone(), MAX_REPORTS);
-    store.set(
-        SNAPSHOT_KEY,
-        serde_json::to_value(&snapshot).map_err(|e| e.to_string())?,
-    );
+    store.set(SNAPSHOT_KEY, serde_json::to_value(&snapshot)?);
     if new_day {
         // Keep the snapshot this report compared against for later same-day
         // re-checks. A null baseline means "first run for this server".
-        store.set(
-            BASELINE_KEY,
-            serde_json::to_value(&previous).map_err(|e| e.to_string())?,
-        );
+        store.set(BASELINE_KEY, serde_json::to_value(&previous)?);
     }
-    store.set(
-        REPORTS_KEY,
-        serde_json::to_value(&reports).map_err(|e| e.to_string())?,
-    );
+    store.set(REPORTS_KEY, serde_json::to_value(&reports)?);
     store.save().map_err(|e| e.to_string())?;
 
     if let Err(e) = app.emit(REFRESH_EVENT, &report) {

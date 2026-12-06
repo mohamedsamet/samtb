@@ -1,10 +1,13 @@
 mod api_types;
 mod catalog;
 mod embed;
+mod error;
 mod http;
 mod matcher;
 mod mpv;
 mod schedule;
+
+pub(crate) use error::{AppError, Result};
 
 use api_types::*;
 use serde::de::DeserializeOwned;
@@ -13,8 +16,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{command, Manager};
 use tauri_plugin_store::StoreExt;
-
-type Result<T> = std::result::Result<T, String>;
 
 pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -35,9 +36,7 @@ struct TranscodeServer {
 pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(
-            "Server URL is empty. Enter something like http://example.com:8080".to_string(),
-        );
+        return Err("Server URL is empty. Enter something like http://example.com:8080".into());
     }
 
     let mut base = if trimmed.contains("://") {
@@ -47,7 +46,7 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
     };
     base = base.trim_end_matches('/').to_string();
     if !base.contains("://") {
-        return Err(format!("Server URL '{}' has no host", trimmed));
+        return Err(format!("Server URL '{}' has no host", trimmed).into());
     }
 
     let parsed =
@@ -57,10 +56,11 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String> {
         return Err(format!(
             "Server URL must start with http:// or https:// (got '{}')",
             trimmed
-        ));
+        )
+        .into());
     }
     if parsed.host_str().map(|h| h.is_empty()).unwrap_or(true) {
-        return Err(format!("Server URL '{}' has no host", trimmed));
+        return Err(format!("Server URL '{}' has no host", trimmed).into());
     }
 
     Ok(base)
@@ -90,6 +90,7 @@ pub(crate) async fn api_get<T: DeserializeOwned>(url: &str) -> Result<T> {
             http::display_url(url),
             e
         )
+        .into()
     })
 }
 
@@ -97,7 +98,7 @@ pub(crate) fn api_url(config: &ServerConfig, action: &str) -> Result<String> {
     let base = normalize_base_url(&config.url)?;
     let username = config.username.trim();
     if username.is_empty() || config.password.is_empty() {
-        return Err("Username and password are required".to_string());
+        return Err("Username and password are required".into());
     }
 
     Ok(format!(
@@ -116,10 +117,7 @@ async fn save_server_config(config: ServerConfig, app: tauri::AppHandle) -> Resu
     config.username = config.username.trim().to_string();
 
     let store = app.store("config.json").map_err(|e| e.to_string())?;
-    store.set(
-        "server",
-        serde_json::to_value(config).map_err(|e| e.to_string())?,
-    );
+    store.set("server", serde_json::to_value(config)?);
     store.save().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -128,8 +126,7 @@ async fn save_server_config(config: ServerConfig, app: tauri::AppHandle) -> Resu
 async fn load_server_config(app: tauri::AppHandle) -> Result<Option<ServerConfig>> {
     let store = app.store("config.json").map_err(|e| e.to_string())?;
     if let Some(value) = store.get("server") {
-        let config: ServerConfig =
-            serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let config: ServerConfig = serde_json::from_value(value.clone())?;
         // Treat an incomplete config as "not configured" so the UI opens the
         // settings modal instead of trying to request an invalid URL.
         if config.url.trim().is_empty()
@@ -180,7 +177,7 @@ async fn load_favorites(app: tauri::AppHandle) -> Result<Vec<Favorite>> {
     let store = app.store("favorites.json").map_err(|e| e.to_string())?;
     if let Some(value) = store.get("favorites") {
         serde_json::from_value(value.clone())
-            .map_err(|e| format!("Failed to parse favorites: {}", e))
+            .map_err(|e| format!("Failed to parse favorites: {}", e).into())
     } else {
         Ok(Vec::new())
     }
@@ -189,10 +186,7 @@ async fn load_favorites(app: tauri::AppHandle) -> Result<Vec<Favorite>> {
 #[command]
 async fn save_favorites(favorites: Vec<Favorite>, app: tauri::AppHandle) -> Result<()> {
     let store = app.store("favorites.json").map_err(|e| e.to_string())?;
-    store.set(
-        "favorites",
-        serde_json::to_value(favorites).map_err(|e| e.to_string())?,
-    );
+    store.set("favorites", serde_json::to_value(favorites)?);
     store.save().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -206,7 +200,7 @@ async fn load_channel_list(name: String, app: tauri::AppHandle) -> Result<Vec<Fa
         .map_err(|e| e.to_string())?;
     if let Some(value) = store.get("channels") {
         serde_json::from_value(value.clone())
-            .map_err(|e| format!("Failed to parse channel list: {}", e))
+            .map_err(|e| format!("Failed to parse channel list: {}", e).into())
     } else {
         Ok(Vec::new())
     }
@@ -221,10 +215,7 @@ async fn save_channel_list(
     let store = app
         .store(format!("{}.json", name))
         .map_err(|e| e.to_string())?;
-    store.set(
-        "channels",
-        serde_json::to_value(channels).map_err(|e| e.to_string())?,
-    );
+    store.set("channels", serde_json::to_value(channels)?);
     store.save().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -381,7 +372,7 @@ fn probe_media_duration_blocking(url: &str) -> Result<f64> {
         .map_err(|e| format!("Failed to run ffprobe: {}", e))?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     text.parse::<f64>()
-        .map_err(|_| format!("Could not determine media duration: {}", text))
+        .map_err(|_| format!("Could not determine media duration: {}", text).into())
 }
 
 /// Full description of the first video/audio streams of a live channel.
@@ -501,11 +492,12 @@ fn probe_stream_info_blocking(url: &str) -> Result<StreamInfo> {
                 &err
             }
         );
-        return Err(if err.is_empty() {
+        let message = if err.is_empty() {
             "ffprobe could not read the stream".to_string()
         } else {
             err
-        });
+        };
+        return Err(message.into());
     }
 
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)
@@ -686,7 +678,7 @@ async fn start_transcode_server(
             stop,
         });
 
-        Ok::<String, String>(format!("http://127.0.0.1:{}/stream", port))
+        Ok::<String, AppError>(format!("http://127.0.0.1:{}/stream", port))
     })
     .await
     .map_err(|e| format!("transcode task failed: {}", e))?
@@ -791,7 +783,10 @@ fn handle_client(stream: &mut std::net::TcpStream, url: &str, options: Transcode
         Err(_) => return,
     };
 
-    let mut stdout = child.stdout.take().unwrap();
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        return;
+    };
 
     // This is a fresh stream starting at the requested time, not a byte range.
     let response_headers = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
