@@ -5,7 +5,7 @@
 //! the actual provider fetch only happens once per UTC day unless `force` is
 //! requested.
 
-use crate::api_types::{ServerConfig, SeriesStream, Stream, VodStream};
+use crate::api_types::{SeriesStream, ServerConfig, Stream, VodStream};
 use crate::{api_get, api_url, normalize_base_url, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -127,7 +127,6 @@ impl DataDiffReport {
     pub fn change_count(&self) -> usize {
         self.channels.change_count() + self.movies.change_count() + self.series.change_count()
     }
-
 }
 
 /// Everything the Data Changes view needs, returned by `load_catalog_data`.
@@ -157,11 +156,7 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
-    (
-        (y + if m <= 2 { 1 } else { 0 }) as i32,
-        m as u32,
-        d as u32,
-    )
+    ((y + if m <= 2 { 1 } else { 0 }) as i32, m as u32, d as u32)
 }
 
 fn now_parts() -> (String, String) {
@@ -185,7 +180,7 @@ fn now_parts() -> (String, String) {
 
 /// True when no successful refresh has happened today.
 pub fn should_refresh(last_refresh: Option<&str>, today: &str) -> bool {
-    last_refresh.map_or(true, |value| value != today)
+    last_refresh != Some(today)
 }
 
 /// Pick the snapshot to compare against. On a new day that is the latest
@@ -285,7 +280,10 @@ pub fn build_report_at(
     }
 }
 
-pub fn build_report(previous: Option<&CatalogSnapshot>, current: &CatalogSnapshot) -> DataDiffReport {
+pub fn build_report(
+    previous: Option<&CatalogSnapshot>,
+    current: &CatalogSnapshot,
+) -> DataDiffReport {
     let (date, checked_at) = now_parts();
     build_report_at(previous, current, &date, &checked_at)
 }
@@ -356,11 +354,7 @@ async fn fetch_snapshot(config: &ServerConfig, server_key: &str) -> Result<Catal
     let movies: Vec<VodStream> = api_get(&api_url(config, "get_vod_streams")?).await?;
     let series: Vec<SeriesStream> = api_get(&api_url(config, "get_series")?).await?;
     Ok(snapshot_from_lists(
-        channels,
-        movies,
-        series,
-        &today,
-        server_key,
+        channels, movies, series, &today, server_key,
     ))
 }
 
@@ -389,7 +383,9 @@ fn cached_report(
     store: &tauri_plugin_store::Store<tauri::Wry>,
     today: &str,
 ) -> Option<DataDiffReport> {
-    read_reports(store).into_iter().find(|report| report.date == today)
+    read_reports(store)
+        .into_iter()
+        .find(|report| report.date == today)
 }
 
 /// Refresh the catalog once per day, compute the diff and persist both.
@@ -414,7 +410,7 @@ pub async fn refresh_catalog(
     // and written today's snapshot and report.
     let latest = read_snapshot(&store);
     let cached = cached_report(&store, &today);
-    let up_to_date = latest.as_ref().map_or(false, |s| s.server_key == key)
+    let up_to_date = latest.as_ref().is_some_and(|s| s.server_key == key)
         && !should_refresh(latest.as_ref().map(|s| s.refreshed_at.as_str()), &today)
         && cached.is_some();
     if !force && up_to_date {
@@ -423,10 +419,15 @@ pub async fn refresh_catalog(
 
     // A snapshot from a different server is never a valid baseline. Snapshots
     // written before `server_key` existed start a new baseline as well.
-    let previous = baseline_for_refresh(latest.as_ref(), read_baseline(&store).as_ref(), &today, &key);
+    let previous = baseline_for_refresh(
+        latest.as_ref(),
+        read_baseline(&store).as_ref(),
+        &today,
+        &key,
+    );
     let new_day = latest
         .as_ref()
-        .map_or(true, |snapshot| snapshot.refreshed_at != today);
+        .is_none_or(|snapshot| snapshot.refreshed_at != today);
 
     let snapshot = fetch_snapshot(config, &key).await?;
     let report = build_report(previous.as_ref(), &snapshot);
@@ -534,7 +535,8 @@ mod tests {
         let next_day = baseline_for_refresh(Some(&today), Some(&yesterday), "2026-11-30", "server");
         assert_eq!(next_day.unwrap().refreshed_at, "2026-11-29");
 
-        let other_server = baseline_for_refresh(Some(&today), Some(&yesterday), "2026-11-29", "other");
+        let other_server =
+            baseline_for_refresh(Some(&today), Some(&yesterday), "2026-11-29", "other");
         assert!(other_server.is_none());
     }
 
@@ -704,7 +706,9 @@ mod tests {
                         Err(e) => panic!("mock provider accept failed: {e}"),
                     }
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
                 let response = format!(
@@ -786,14 +790,8 @@ mod tests {
         server1.join().unwrap();
 
         let (url2, server2) = mock_provider(vec![
-            live_json(&[
-                (2, "BBC World", "2020-02-02"),
-                (3, "New TV", "2026-11-28"),
-            ]),
-            vod_json(&[
-                (10, "Movie A", "2020-03-03"),
-                (11, "Movie B", "2026-11-27"),
-            ]),
+            live_json(&[(2, "BBC World", "2020-02-02"), (3, "New TV", "2026-11-28")]),
+            vod_json(&[(10, "Movie A", "2020-03-03"), (11, "Movie B", "2026-11-27")]),
             series_json(&[]),
         ]);
         let config2 = ServerConfig {
@@ -805,12 +803,7 @@ mod tests {
         second.server_key = key.clone();
         server2.join().unwrap();
 
-        let report = build_report_at(
-            Some(&first),
-            &second,
-            "2026-11-29",
-            "2026-11-29T10:00:00",
-        );
+        let report = build_report_at(Some(&first), &second, "2026-11-29", "2026-11-29T10:00:00");
         assert!(!report.baseline);
         assert_eq!(report.previous_date, "2026-11-28");
         assert_eq!(report.checked_at, "2026-11-29T10:00:00");
@@ -824,7 +817,11 @@ mod tests {
         assert_eq!(report.channels.dropped[0].detected_at, "2026-11-29");
         // A rename keeps the same provider id, so it is neither added nor dropped.
         assert!(report.channels.added.iter().all(|i| i.name != "BBC World"));
-        assert!(report.channels.dropped.iter().all(|i| i.name != "BBC World"));
+        assert!(report
+            .channels
+            .dropped
+            .iter()
+            .all(|i| i.name != "BBC World"));
 
         assert_eq!(report.movies.added.len(), 1);
         assert_eq!(report.movies.added[0].name, "Movie B");
@@ -883,7 +880,12 @@ mod tests {
 
         let baseline = baseline_for_refresh(Some(&today), Some(&yesterday), "2026-11-29", &key)
             .expect("same-day recheck should keep yesterday as baseline");
-        let report = build_report_at(Some(&baseline), &rechecked, "2026-11-29", "2026-11-29T11:00:00");
+        let report = build_report_at(
+            Some(&baseline),
+            &rechecked,
+            "2026-11-29",
+            "2026-11-29T11:00:00",
+        );
         assert_eq!(report.previous_date, "2026-11-28");
         assert_eq!(report.channels.added.len(), 2);
         assert_eq!(report.channels.dropped.len(), 1);

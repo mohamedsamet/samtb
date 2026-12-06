@@ -395,7 +395,7 @@ fn countries_of(
         .filter(|c| {
             aliases
                 .get(c.as_str())
-                .map_or(false, |canon| *canon == c.as_str())
+                .is_some_and(|canon| *canon == c.as_str())
         })
         .cloned()
         .collect()

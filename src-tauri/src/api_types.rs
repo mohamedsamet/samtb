@@ -160,11 +160,15 @@ impl RawEpisode {
             serde_json::Value::Number(n) => n.as_i64().unwrap_or(0) as i32,
             _ => 0,
         };
-        let released = self.info.get("air_date")
+        let released = self
+            .info
+            .get("air_date")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let duration = self.info.get("duration")
+        let duration = self
+            .info
+            .get("duration")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
@@ -189,10 +193,15 @@ pub struct RawSeriesInfo {
 
 impl RawSeriesInfo {
     pub fn into_series_info(self) -> SeriesInfo {
-        let episodes = self.episodes.into_iter()
+        let episodes = self
+            .episodes
+            .into_iter()
             .map(|(k, v)| (k, v.into_iter().map(|e| e.into_episode()).collect()))
             .collect();
-        SeriesInfo { info: self.info, episodes }
+        SeriesInfo {
+            info: self.info,
+            episodes,
+        }
     }
 }
 

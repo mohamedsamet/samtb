@@ -354,6 +354,18 @@ fn headless() -> bool {
     std::env::var("IPTV_MPV_HEADLESS").ok().as_deref() == Some("1")
 }
 
+/// Where and how mpv should render. Grouping these keeps `build_mpv_command`
+/// below clippy's argument-count limit and makes the call sites self-describing.
+#[derive(Clone, Copy, Default)]
+struct MpvOutput<'a> {
+    /// X11 window id to embed into; `None` lets mpv open its own window.
+    wid: Option<&'a str>,
+    /// Start in fullscreen (ignored when headless).
+    fullscreen: bool,
+    /// Decode without any video/audio output (used by the IPC test).
+    headless: bool,
+}
+
 /// Build the mpv command line. Kept separate from spawning so it can be
 /// unit-tested without a display.
 fn build_mpv_command(
@@ -363,18 +375,16 @@ fn build_mpv_command(
     url: &str,
     title: Option<&str>,
     start_time: Option<f64>,
-    fullscreen: bool,
-    headless: bool,
-    wid: Option<&str>,
+    output: MpvOutput<'_>,
 ) -> Command {
     let mut cmd = Command::new(binary);
     cmd.arg(format!("--input-ipc-server={}", socket.display()));
     cmd.args(["--no-terminal", "--msg-level=all=info"])
         .arg(format!("--log-file={}", log.display()));
 
-    if headless {
+    if output.headless {
         cmd.args(["--vo=null", "--ao=null", "--force-window=no"]);
-    } else if let Some(id) = wid {
+    } else if let Some(id) = output.wid {
         // Render into the X11 child window created by embed.rs.
         cmd.arg(format!("--wid={}", id));
         // Keep mpv's OSC so hovering the video shows native controls
@@ -414,7 +424,7 @@ fn build_mpv_command(
             cmd.arg(format!("--start={:.3}", t));
         }
     }
-    if fullscreen && !headless {
+    if output.fullscreen && !output.headless {
         cmd.arg("--fullscreen");
     }
 
@@ -526,9 +536,11 @@ fn start_blocking(
         &url,
         title.as_deref(),
         start_time,
-        fullscreen.unwrap_or(false),
-        headless(),
-        wid.as_deref(),
+        MpvOutput {
+            wid: wid.as_deref(),
+            fullscreen: fullscreen.unwrap_or(false),
+            headless: headless(),
+        },
     );
 
     let child = cmd
@@ -704,8 +716,6 @@ fn spawn_event_reader(app: AppHandle, socket: PathBuf, generation: u64) {
                 last_time_emit = Instant::now();
             }
 
-
-
             if let Some(object) = value.as_object_mut() {
                 object.insert("generation".to_string(), json!(generation));
             }
@@ -738,9 +748,7 @@ mod tests {
             "http://example.com/live/u/p/1.m3u8",
             Some("Test channel"),
             Some(12.0),
-            false,
-            false,
-            None,
+            MpvOutput::default(),
         );
         let args: Vec<String> = cmd
             .get_args()
@@ -765,9 +773,10 @@ mod tests {
             "http://example.com/live/u/p/1.m3u8",
             None,
             None,
-            false,
-            false,
-            Some("12345678"),
+            MpvOutput {
+                wid: Some("12345678"),
+                ..Default::default()
+            },
         );
         let args: Vec<String> = cmd
             .get_args()
@@ -838,9 +847,10 @@ mod tests {
             sample.to_str().unwrap(),
             Some("ipc test"),
             None,
-            false,
-            true,
-            None,
+            MpvOutput {
+                headless: true,
+                ..Default::default()
+            },
         );
         let mut child = cmd.spawn().expect("failed to spawn mpv");
 
