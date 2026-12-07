@@ -225,9 +225,10 @@ hardware acceleration) and needs no `ffprobe` probe or `ffmpeg` transcode
 proxy. The existing WebKitGTK + hls.js engine is still available for
 comparison.
 
-**Packaged installs:** the `.deb` bundles the mpv runtime and depends on
-`ffmpeg` (which provides `ffprobe`), so `apt install ./IPTV-Player_*.deb`
-works out of the box.
+**Packaged installs:** the `.deb` bundles the mpv runtime and declares the
+system libraries mpv links against (`ffmpeg` for `ffprobe`, plus
+`libdvdnav4`, `libuchardet0`, `libpipewire-0.3-0t64`), so
+`apt install ./IPTV-Player_*.deb` works out of the box.
 
 **Dev / from source:** install mpv either system-wide or locally (no root):
 
