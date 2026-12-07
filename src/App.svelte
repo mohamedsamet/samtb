@@ -23,6 +23,7 @@
     type EmbedRect,
   } from './lib/mpv';
   import ThemeSelector from './lib/ThemeSelector.svelte';
+  import { themeStore } from './lib/themeStore';
   
   // Types
   interface ServerConfig {
@@ -508,6 +509,8 @@
   
   // Load saved config and favorites on mount
   onMount(async () => {
+    // Restore the saved theme before the rest of the UI settles.
+    void themeStore.init();
     // Version comes from the Rust backend so the UI never drifts from the build.
     try {
       appVersion = await invoke<string>('app_version');
@@ -3268,7 +3271,7 @@
 
 <!-- Theme Selector Modal -->
 {#if showThemeSelector}
-  <ThemeSelector on:close={() => showThemeSelector = false} />
+  <ThemeSelector onClose={() => showThemeSelector = false} />
 {/if}
 
 <!-- Fixture channels: the LiveOnSat list for one match -->

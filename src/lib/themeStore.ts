@@ -44,7 +44,7 @@ function createThemeStore() {
       update(state => ({ ...state, currentTheme: theme, themeId }));
       
       try {
-        await invoke('save_theme', { theme_id: themeId });
+        await invoke('save_theme', { themeId });
       } catch (error) {
         console.warn('Failed to save theme to Tauri store:', error);
       }

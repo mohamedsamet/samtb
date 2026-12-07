@@ -10,14 +10,16 @@
   let currentThemeId: ThemeId = 'default-dark';
   let loading = true;
 
-  onMount(async () => {
-    await themeStore.init();
+  onMount(() => {
     themes = themeStore.getThemes();
-    
-    themeStore.subscribe(state => {
+
+    // Keep the selected-card highlight in sync with the store.
+    const unsubscribe = themeStore.subscribe(state => {
       currentThemeId = state.themeId;
       loading = state.loading;
     });
+
+    return unsubscribe;
   });
 
   async function selectTheme(themeId: ThemeId) {
