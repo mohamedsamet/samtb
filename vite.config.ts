@@ -11,6 +11,16 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // hls.js is a single ~600 kB vendor dependency; keep it in its own chunk
+    // and account for it in the size advisory.
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          hls: ['hls.js'],
+        },
+      },
+    },
   },
   server: {
     port: 1420,

@@ -89,3 +89,22 @@ pub async fn save_channel_list(
     store.save().map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[command]
+pub async fn save_theme(theme_id: String, app: tauri::AppHandle) -> Result<()> {
+    let store = app.store("config.json").map_err(|e| e.to_string())?;
+    store.set("theme", serde_json::to_value(theme_id)?);
+    store.save().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[command]
+pub async fn load_theme(app: tauri::AppHandle) -> Result<Option<String>> {
+    let store = app.store("config.json").map_err(|e| e.to_string())?;
+    if let Some(value) = store.get("theme") {
+        serde_json::from_value(value.clone())
+            .map_err(|e| format!("Failed to parse theme: {}", e).into())
+    } else {
+        Ok(None)
+    }
+}
