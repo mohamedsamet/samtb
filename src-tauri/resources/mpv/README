@@ -1,0 +1,5 @@
+Place the mpv `usr/` tree here (run `./scripts/setup-mpv.sh` at the repo root).
+
+The Tauri bundle ships `src-tauri/resources/mpv/usr/**` so the packaged app can
+launch mpv without a system-wide install. The `/usr/lib` libraries beside the
+binary are required; `etc/mpv` is harmless. We do not ship `usr/share`.

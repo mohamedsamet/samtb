@@ -17,3 +17,5 @@ src-tauri/gen/
 tools/mpv/
 tools/.apt-cache/
 tools/.apt-debs/
+# Bundled mpv tree (copied into src-tauri/resources/mpv/ for packaging)
+src-tauri/resources/mpv/usr/

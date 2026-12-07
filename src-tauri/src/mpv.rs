@@ -61,9 +61,15 @@ pub struct MpvStartInfo {
 // Locating mpv
 // ---------------------------------------------------------------------------
 
-/// Resolve the mpv executable. Order: `IPTV_MPV_BIN`, a local copy under
-/// `tools/mpv/usr/bin/mpv` (created by `scripts/setup-mpv.sh`), then PATH.
-pub fn resolve_mpv_binary() -> Option<(PathBuf, &'static str)> {
+/// Resolve the mpv executable.
+///
+/// Order:
+/// 1. `IPTV_MPV_BIN` (escape hatch / test override)
+/// 2. `tools/mpv/usr/bin/mpv` relative to the working dir or binary ancestors
+///    (dev workflow and local `scripts/setup-mpv.sh` installs)
+/// 3. `resources/mpv/usr/bin/mpv` next to the installed bundle (`apt .deb`)
+/// 4. well-known system locations and then `PATH`
+pub fn resolve_mpv_binary(app: &AppHandle) -> Option<(PathBuf, &'static str)> {
     if let Ok(raw) = std::env::var("IPTV_MPV_BIN") {
         let path = PathBuf::from(raw);
         if path.is_file() {
@@ -71,21 +77,32 @@ pub fn resolve_mpv_binary() -> Option<(PathBuf, &'static str)> {
         }
     }
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("tools/mpv/usr/bin/mpv"));
-        candidates.push(cwd.join("../tools/mpv/usr/bin/mpv"));
+        candidates.push((cwd.join("tools/mpv/usr/bin/mpv"), "local"));
+        candidates.push((cwd.join("../tools/mpv/usr/bin/mpv"), "local"));
     }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors().take(12) {
-            candidates.push(ancestor.join("tools/mpv/usr/bin/mpv"));
+            candidates.push((ancestor.join("tools/mpv/usr/bin/mpv"), "local"));
         }
     }
-    candidates.push(PathBuf::from("/usr/bin/mpv"));
-    candidates.push(PathBuf::from("/usr/local/bin/mpv"));
-    for candidate in candidates {
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        // Tauri preserves the globbed path under the resource dir, so
+        // `resources/mpv/**/*` lands at `<resource_dir>/resources/mpv/...`
+        // on Linux (`/usr/lib/<Product>/resources/mpv/...`). Probe the
+        // adjacent layout too to be tolerant of bundler differences.
+        candidates.push((resource_dir.join("resources/mpv/usr/bin/mpv"), "bundled"));
+        candidates.push((resource_dir.join("mpv/usr/bin/mpv"), "bundled"));
+        if let Some(parent) = resource_dir.parent() {
+            candidates.push((parent.join("resources/mpv/usr/bin/mpv"), "bundled"));
+        }
+    }
+    candidates.push((PathBuf::from("/usr/bin/mpv"), "system"));
+    candidates.push((PathBuf::from("/usr/local/bin/mpv"), "system"));
+    for (candidate, source) in candidates {
         if candidate.is_file() {
-            return Some((candidate, "local"));
+            return Some((candidate, source));
         }
     }
 
@@ -156,8 +173,8 @@ fn probe_version(binary: &Path) -> String {
 }
 
 #[tauri::command]
-pub fn mpv_available() -> MpvAvailability {
-    match resolve_mpv_binary() {
+pub fn mpv_available(app: AppHandle) -> MpvAvailability {
+    match resolve_mpv_binary(&app) {
         Some((binary, source)) => {
             let version = probe_version(&binary);
             let version_label = if version.is_empty() {
@@ -509,7 +526,7 @@ fn start_blocking(
     fullscreen: Option<bool>,
 ) -> crate::Result<MpvStartInfo> {
     cleanup_stale_temp_files();
-    let (binary, _source) = resolve_mpv_binary().ok_or_else(|| {
+    let (binary, _source) = resolve_mpv_binary(app).ok_or_else(|| {
         "mpv is not installed. Run `scripts/setup-mpv.sh` from the project root, or install the `mpv` package."
             .to_string()
     })?;
@@ -799,16 +816,16 @@ mod tests {
     }
 
     #[test]
-    fn resolves_local_mpv_when_installed() {
+    fn local_install_tree_is_usable_when_present() {
         let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/mpv/usr/bin/mpv");
         if !local.is_file() {
+            eprintln!("skipping: tools/mpv not installed");
             return;
         }
-        let (binary, _) = resolve_mpv_binary().expect("local mpv should be resolved");
+        let version = probe_version(&local);
         assert!(
-            binary.ends_with("tools/mpv/usr/bin/mpv"),
-            "unexpected binary: {}",
-            binary.display()
+            version.to_lowercase().contains("mpv"),
+            "expected mpv version, got: {version}"
         );
     }
 
@@ -817,7 +834,21 @@ mod tests {
     #[test]
     #[ignore = "spawns a real mpv process and needs ffmpeg"]
     fn ipc_round_trip() {
-        let (binary, _) = resolve_mpv_binary().expect("mpv not found");
+        let binary = std::env::var("IPTV_MPV_BIN")
+            .map(PathBuf::from)
+            .ok()
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/mpv/usr/bin/mpv");
+                local.is_file().then_some(local)
+            })
+            .or_else(|| {
+                ["/usr/bin/mpv", "/usr/local/bin/mpv"]
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .find(|p| p.is_file())
+            })
+            .expect("mpv not found");
         let dir = std::env::temp_dir().join(format!("iptv-mpv-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
