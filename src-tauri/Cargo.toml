@@ -1,6 +1,6 @@
 [package]
 name = "iptv-app"
-version = "0.2.5-RC"
+version = "0.2.5"
 edition = "2021"
 # `Option::is_none_or` (used since the lint baseline) needs 1.82.
 rust-version = "1.82"
