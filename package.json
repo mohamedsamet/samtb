@@ -1,6 +1,6 @@
 {
   "name": "iptv-app",
-  "version": "0.2.5-RC",
+  "version": "0.2.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
