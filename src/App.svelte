@@ -966,6 +966,14 @@
   function openThemeSelector() {
     showThemeSelector = true;
   }
+
+  // Keyboard activation for clickable cards (Enter/Space).
+  function handleCardKeydown(e: KeyboardEvent, action: () => void) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      action();
+    }
+  }
   
   function normalizeUrl(raw: string): string {
     let url = raw.trim();
@@ -2458,7 +2466,7 @@
             on:keydown.escape={clearSearch}
           />
           {#if searchQuery}
-            <button class="clear-search-btn" on:click={clearSearch}>
+            <button class="clear-search-btn" on:click={clearSearch} aria-label="Clear search">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="6" y1="6" x2="18" y2="18"></line>
                 <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -2507,7 +2515,11 @@
               <div 
                 class="stream-card" 
                 data-stream-id={stream.stream_id}
+                role="button"
+                tabindex="0"
+                aria-label={stream.name}
                 on:click={() => playLiveStream(stream)}
+                on:keydown={(e) => handleCardKeydown(e, () => playLiveStream(stream))}
                 on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
                 on:mouseleave={hideTooltip}
               >
@@ -2826,11 +2838,19 @@
                    getFilteredCategories(seriesCategories)) as category}
             <div 
               class="category-card" 
+              role="button"
+              tabindex="0"
+              aria-label={category.category_name}
               on:click={() => {
                     if (activeCategory === 'live') loadLiveStreams(category.category_id);
                     else if (activeCategory === 'vod') loadVodStreams(category.category_id);
                     else loadSeriesStreams(category.category_id);
                   }}
+              on:keydown={(e) => handleCardKeydown(e, () => {
+                    if (activeCategory === 'live') loadLiveStreams(category.category_id);
+                    else if (activeCategory === 'vod') loadVodStreams(category.category_id);
+                    else loadSeriesStreams(category.category_id);
+                  })}
               on:mouseenter={(e) => showTooltip(category.category_name, e.currentTarget)}
               on:mouseleave={hideTooltip}
             >
@@ -2852,7 +2872,11 @@
             <div 
               class="stream-card" 
               data-stream-id={stream.stream_id}
+              role="button"
+              tabindex="0"
+              aria-label={stream.name}
               on:click={() => playLiveStream(stream)}
+              on:keydown={(e) => handleCardKeydown(e, () => playLiveStream(stream))}
               on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
               on:mouseleave={hideTooltip}
             >
@@ -2902,7 +2926,11 @@
           {#each filteredVodStreams as stream}
             <div 
               class="stream-card" 
+              role="button"
+              tabindex="0"
+              aria-label={stream.name}
               on:click={() => playVodStream(stream)}
+              on:keydown={(e) => handleCardKeydown(e, () => playVodStream(stream))}
               on:mouseenter={(e) => showTooltip(stream.name, e.currentTarget)}
               on:mouseleave={hideTooltip}
             >
@@ -2987,7 +3015,14 @@
               <div style="margin-bottom:16px;">
                 <h4 style="color:var(--text-secondary);font-size:0.85rem;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;">Season {season}</h4>
                 {#each episodes as episode}
-                  <div class="episode-item" on:click={() => playEpisode(episode, selectedSeries.name)}>
+                  <div
+                    class="episode-item"
+                    role="button"
+                    tabindex="0"
+                    aria-label={episode.title}
+                    on:click={() => playEpisode(episode, selectedSeries.name)}
+                    on:keydown={(e) => handleCardKeydown(e, () => playEpisode(episode, selectedSeries.name))}
+                  >
                     <div class="episode-number">E{episode.episode_num}</div>
                     <div class="episode-details">
                       <div class="episode-title">{episode.title}</div>
@@ -3020,7 +3055,11 @@
             {#each filteredSeriesStreams as series}
               <div 
                 class="series-card" 
+                role="button"
+                tabindex="0"
+                aria-label={series.name}
                 on:click={() => loadSeriesInfo(series)}
+                on:keydown={(e) => handleCardKeydown(e, () => loadSeriesInfo(series))}
                 on:mouseenter={(e) => showTooltip(series.name, e.currentTarget)}
                 on:mouseleave={hideTooltip}
               >
@@ -3073,7 +3112,11 @@
             {#each filteredFavorites as fav}
               <div 
                 class="stream-card" 
+                role="button"
+                tabindex="0"
+                aria-label={fav.name}
                 on:click={() => playFavorite(fav)}
+                on:keydown={(e) => handleCardKeydown(e, () => playFavorite(fav))}
                 on:mouseenter={(e) => showTooltip(fav.name, e.currentTarget)}
                 on:mouseleave={hideTooltip}
               >
@@ -3128,7 +3171,11 @@
             {#each filteredChannelList as ch}
               <div 
                 class="stream-card" 
+                role="button"
+                tabindex="0"
+                aria-label={ch.name}
                 on:click={() => playFavorite(ch)}
+                on:keydown={(e) => handleCardKeydown(e, () => playFavorite(ch))}
                 on:mouseenter={(e) => showTooltip(ch.name, e.currentTarget)}
                 on:mouseleave={hideTooltip}
               >
@@ -3187,20 +3234,26 @@
 
 <!-- Config Modal -->
 {#if showConfigModal}
-  <div class="modal-overlay" on:click={() => showConfigModal = false}>
-    <div class="modal" on:click|stopPropagation>
+  <div
+    class="modal-overlay"
+    role="presentation"
+    on:click={(e) => {
+      if (e.target === e.currentTarget) showConfigModal = false;
+    }}
+  >
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Server Configuration" tabindex="-1">
       <h3 class="modal-title">Server Configuration</h3>
       <div class="form-group">
-        <label class="form-label">Server URL</label>
-        <input type="text" class="form-input" placeholder="http://zertytv.ink" bind:value={configForm.url} />
+        <label class="form-label" for="config-url">Server URL</label>
+        <input id="config-url" type="text" class="form-input" placeholder="http://zertytv.ink" bind:value={configForm.url} />
       </div>
       <div class="form-group">
-        <label class="form-label">Username</label>
-        <input type="text" class="form-input" placeholder="yrAWHNJy" bind:value={configForm.username} />
+        <label class="form-label" for="config-username">Username</label>
+        <input id="config-username" type="text" class="form-input" placeholder="yrAWHNJy" bind:value={configForm.username} />
       </div>
       <div class="form-group">
-        <label class="form-label">Password</label>
-        <input type="password" class="form-input" placeholder="q4e3ZPk" bind:value={configForm.password} />
+        <label class="form-label" for="config-password">Password</label>
+        <input id="config-password" type="password" class="form-input" placeholder="q4e3ZPk" bind:value={configForm.password} />
       </div>
       {#if configError}
         <p style="color: var(--accent); font-size: 0.85rem; margin-bottom: 12px;">{configError}</p>
@@ -3345,10 +3398,22 @@
     class:cursor-hidden={playerCursorHidden}
     class:engine-mpv={playerEngine === 'mpv'}
     class:fullscreen={mpvRuntime.fullscreen}
+    role="presentation"
     on:mousemove={revealPlayerCursor}
-    on:click={closePlayer}
+    on:click={(e) => {
+      // Only a backdrop click closes the player; clicks inside must not.
+      if (e.target === e.currentTarget) closePlayer();
+    }}
   >
-    <div class="player-modal" class:engine-mpv={playerEngine === 'mpv'} class:fullscreen={mpvRuntime.fullscreen} on:click|stopPropagation>
+    <div
+      class="player-modal"
+      class:engine-mpv={playerEngine === 'mpv'}
+      class:fullscreen={mpvRuntime.fullscreen}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Video player"
+      tabindex="-1"
+    >
       <div class="player-header">
         <div class="player-heading">
           {#if canSwitchChannel()}
@@ -3460,7 +3525,7 @@
               on:click={() => switchEngine('webkit')}
             >WebKit</button>
           </div>
-          <button class="player-close" on:click={closePlayer}>
+          <button class="player-close" on:click={closePlayer} aria-label="Close player">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="18" y1="6" x2="6" y2="18"></line>
               <line x1="6" y1="6" x2="18" y2="18"></line>

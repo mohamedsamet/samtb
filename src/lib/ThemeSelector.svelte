@@ -29,8 +29,21 @@
   }
 </script>
 
-<div class="theme-selector-overlay" on:click={close}>
-  <div class="theme-selector-modal" on:click|stopPropagation>
+<div
+  class="theme-selector-overlay"
+  role="presentation"
+  on:click={(e) => {
+    // Only a backdrop click closes; clicks inside the dialog must not.
+    if (e.target === e.currentTarget) close();
+  }}
+>
+  <div
+    class="theme-selector-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Choose Theme"
+    tabindex="-1"
+  >
     <div class="theme-selector-header">
       <h3 class="theme-selector-title">Choose Theme</h3>
       <button class="theme-selector-close" on:click={close} aria-label="Close">
