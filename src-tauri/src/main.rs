@@ -119,6 +119,8 @@ pub fn run() {
             store::save_favorites,
             store::load_channel_list,
             store::save_channel_list,
+            store::save_theme,
+            store::load_theme,
             probe::probe_media_duration,
             probe::probe_stream_info,
             provider::test_connection,
