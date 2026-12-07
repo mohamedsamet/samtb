@@ -76,6 +76,8 @@ function createThemeStore() {
           bgPrimary: colors.bgPrimary,
           bgSecondary: colors.bgSecondary,
           textPrimary: colors.textPrimary,
+          textSecondary: colors.textSecondary,
+          border: colors.border,
           onAccent: onAccent(colors.accent),
         };
       });

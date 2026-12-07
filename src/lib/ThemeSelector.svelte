@@ -17,6 +17,8 @@
     bgPrimary: string;
     bgSecondary: string;
     textPrimary: string;
+    textSecondary: string;
+    border: string;
     onAccent: string;
   }
 
@@ -80,7 +82,7 @@
         {#each themes as theme}
           <button
             class="theme-card {theme.id === currentThemeId ? 'active' : ''}"
-            style="--theme-accent: {theme.accent}; --theme-accent-hover: {theme.accentHover}; --theme-accent-rgb: {theme.accentRgb};"
+            style="--theme-accent: {theme.accent}; --theme-accent-hover: {theme.accentHover}; --theme-accent-rgb: {theme.accentRgb}; --theme-bg: {theme.bgPrimary}; --theme-surface: {theme.bgSecondary}; --theme-text: {theme.textPrimary}; --theme-text-muted: {theme.textSecondary}; --theme-border: {theme.border};"
             on:click={() => selectTheme(theme.id)}
             aria-current={theme.id === currentThemeId ? 'true' : 'false'}
             aria-label={theme.name}
@@ -226,8 +228,9 @@
 
   .theme-card {
     position: relative;
-    background-color: var(--card-bg, var(--bg-secondary));
-    border: 2px solid var(--card-border, var(--border));
+    /* Each card is painted with the palette it would activate. */
+    background-color: var(--theme-bg);
+    border: 2px solid var(--theme-border);
     border-radius: var(--border-radius, 12px);
     padding: 16px;
     cursor: pointer;
@@ -236,6 +239,7 @@
     flex-direction: column;
     gap: 12px;
     overflow: hidden;
+    text-align: left;
   }
 
   .theme-card:hover {
@@ -276,7 +280,7 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    border: 1px solid var(--card-border, var(--border));
+    border: 1px solid var(--theme-border);
     flex-shrink: 0;
   }
 
@@ -296,7 +300,7 @@
   .theme-name {
     font-size: 0.95rem;
     font-weight: 600;
-    color: var(--text-primary);
+    color: var(--theme-text);
     margin: 0;
     white-space: nowrap;
     overflow: hidden;
@@ -305,7 +309,7 @@
 
   .theme-description {
     font-size: 0.8rem;
-    color: var(--text-secondary);
+    color: var(--theme-text-muted);
     margin: 0;
     white-space: nowrap;
     overflow: hidden;
