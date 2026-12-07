@@ -6,7 +6,21 @@
 
   export let onClose: () => void;
 
-  let themes: Array<{ id: ThemeId; name: string; description: string; preview: string }> = [];
+  interface ThemeCard {
+    id: ThemeId;
+    name: string;
+    description: string;
+    preview: string;
+    accent: string;
+    accentHover: string;
+    accentRgb: string;
+    bgPrimary: string;
+    bgSecondary: string;
+    textPrimary: string;
+    onAccent: string;
+  }
+
+  let themes: ThemeCard[] = [];
   let currentThemeId: ThemeId = 'default-dark';
   let loading = true;
 
@@ -66,20 +80,29 @@
         {#each themes as theme}
           <button
             class="theme-card {theme.id === currentThemeId ? 'active' : ''}"
+            style="--theme-accent: {theme.accent}; --theme-accent-hover: {theme.accentHover}; --theme-accent-rgb: {theme.accentRgb};"
             on:click={() => selectTheme(theme.id)}
             aria-current={theme.id === currentThemeId ? 'true' : 'false'}
             aria-label={theme.name}
           >
-            <div 
-              class="theme-preview" 
+            <div
+              class="theme-preview"
               style="background: {theme.preview}"
-            ></div>
+            >
+              <span class="theme-accent-bar" style="background: {theme.accent}"></span>
+            </div>
             <div class="theme-info">
               <h4 class="theme-name">{theme.name}</h4>
               <p class="theme-description">{theme.description}</p>
             </div>
+            <div class="theme-swatches" aria-hidden="true">
+              <span class="swatch" style="background: {theme.bgPrimary}" title="Background"></span>
+              <span class="swatch" style="background: {theme.bgSecondary}" title="Surface"></span>
+              <span class="swatch" style="background: {theme.textPrimary}" title="Text"></span>
+              <span class="swatch swatch-accent" style="background: {theme.accent}" title="Accent"></span>
+            </div>
             {#if theme.id === currentThemeId}
-              <div class="theme-check">
+              <div class="theme-check" style="background: {theme.accent}; color: {theme.onAccent}">
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                   <polyline points="20 6 9 17 4 12"></polyline>
                 </svg>
@@ -216,20 +239,51 @@
   }
 
   .theme-card:hover {
-    border-color: var(--accent);
+    border-color: var(--theme-accent);
     transform: translateY(-2px);
-    box-shadow: 0 8px 24px rgba(var(--accent-rgb), 0.15);
+    box-shadow: 0 8px 24px rgba(var(--theme-accent-rgb), 0.22);
   }
 
   .theme-card.active {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent), 0 8px 24px rgba(var(--accent-rgb), 0.2);
+    border-color: var(--theme-accent);
+    box-shadow: 0 0 0 2px var(--theme-accent), 0 8px 24px rgba(var(--theme-accent-rgb), 0.25);
   }
 
   .theme-preview {
     height: 80px;
     border-radius: calc(var(--border-radius, 12px) - 4px);
     position: relative;
+    overflow: hidden;
+  }
+
+  /* Colored strip so each card shows the accent it would activate. */
+  .theme-accent-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5px;
+  }
+
+  .theme-swatches {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+  }
+
+  .swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid var(--card-border, var(--border));
+    flex-shrink: 0;
+  }
+
+  .swatch-accent {
+    width: 18px;
+    height: 18px;
+    box-shadow: 0 0 0 2px var(--theme-accent);
   }
 
   .theme-info {
@@ -267,9 +321,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--accent);
+    background: var(--theme-accent);
     border-radius: 50%;
-    color: white;
+    color: #fff;
     animation: checkPop 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   }
 

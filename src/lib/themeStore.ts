@@ -10,6 +10,16 @@ interface ThemeState {
   loading: boolean;
 }
 
+// Pick a readable foreground for text/icon drawn on the accent color.
+function onAccent(hex: string): '#111111' | '#ffffff' {
+  const value = hex.replace('#', '');
+  const r = parseInt(value.slice(0, 2), 16);
+  const g = parseInt(value.slice(2, 4), 16);
+  const b = parseInt(value.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.6 ? '#111111' : '#ffffff';
+}
+
 function createThemeStore() {
   const { subscribe, set, update } = writable<ThemeState>({
     currentTheme: getTheme('default-dark'),
@@ -50,14 +60,25 @@ function createThemeStore() {
       }
     },
 
-    // Get all available themes
+    // Get all available themes with the colors needed to render each card
+    // using that theme's own palette.
     getThemes() {
-      return themeOrder.map(id => ({
-        id,
-        name: themes[id].name,
-        description: themes[id].description,
-        preview: themes[id].preview,
-      }));
+      return themeOrder.map(id => {
+        const { colors } = themes[id];
+        return {
+          id,
+          name: themes[id].name,
+          description: themes[id].description,
+          preview: themes[id].preview,
+          accent: colors.accent,
+          accentHover: colors.accentHover,
+          accentRgb: colors.accentRgb,
+          bgPrimary: colors.bgPrimary,
+          bgSecondary: colors.bgSecondary,
+          textPrimary: colors.textPrimary,
+          onAccent: onAccent(colors.accent),
+        };
+      });
     },
 
     // Get theme by ID
