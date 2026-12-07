@@ -163,9 +163,9 @@ body {
 }
 
 .nav-item:hover {
-  background-color: rgba(255, 255, 255, 0.1);
+  background-color: var(--card-hover-bg);
   color: var(--text-primary);
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: var(--card-hover-border);
 }
 
 .nav-item.active {
@@ -187,12 +187,13 @@ body {
 
 .favorite-count {
   margin-left: auto;
-  background: rgba(0, 0, 0, 0.2);
+  background: rgba(var(--accent-rgb), 0.15);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
   border-radius: 20px;
   padding: 2px 10px;
   font-size: 0.75rem;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.9);
+  color: var(--accent);
 }
 
 .sidebar-footer {
@@ -300,8 +301,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.1);
-  border: none;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--input-border);
   border-radius: 50%;
   color: var(--text-primary);
   cursor: pointer;
@@ -2172,7 +2173,7 @@ body {
   min-width: 26px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(var(--accent-rgb), 0.12);
   font-size: 0.7rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
