@@ -186,7 +186,12 @@ git push origin vX.Y.Z
 
 ## Desktop Installation
 
-The build creates two `.desktop` files automatically (or copy them manually):
+Installing the `.deb` registers the menu entry automatically (and `apt remove`
+removes it). The manual `.desktop` files below are only for running the build
+output directly from the source tree — **do not create them if you installed the
+`.deb`**, or you'll get a duplicate icon.
+
+For a dev/source-tree launcher, create:
 
 | File | Purpose |
 |------|---------|
@@ -220,12 +225,20 @@ hardware acceleration) and needs no `ffprobe` probe or `ffmpeg` transcode
 proxy. The existing WebKitGTK + hls.js engine is still available for
 comparison.
 
-Install mpv either system-wide or locally (no root):
+**Packaged installs:** the `.deb` bundles the mpv runtime and depends on
+`ffmpeg` (which provides `ffprobe`), so `apt install ./IPTV-Player_*.deb`
+works out of the box.
+
+**Dev / from source:** install mpv either system-wide or locally (no root):
 
 ```bash
 sudo apt install mpv          # option A
 ./scripts/setup-mpv.sh        # option B: extracts mpv into tools/mpv/
 ```
+
+`setup-mpv.sh` also copies the runtime to `src-tauri/resources/mpv/` so a
+release `.deb` bundles mpv. The app resolves mpv in this order:
+`IPTV_MPV_BIN` → local `tools/mpv/` → bundled `resources/mpv/` → system `mpv`.
 
 In the player header, use the **MPV / WebKit** switch to compare engines on
 the same channel. With MPV selected the video is rendered in mpv's own

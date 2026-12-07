@@ -56,6 +56,20 @@ for deb in "${debs[@]}"; do
   dpkg -x "$deb" "$DEST"
 done
 
+# Mirror the packaged runtime into the Tauri resources so a release build can
+# bundle mpv out of the box. Only bin/ + lib/ are needed at runtime (share/
+# is docs/manpages/desktop files; etc/mpv is harmless but unused).
+RES="$ROOT/src-tauri/resources/mpv"
+rm -rf "$RES/usr" "$RES/etc"
+mkdir -p "$RES/usr"
+cp -a "$DEST/usr/bin" "$RES/usr/bin"
+cp -a "$DEST/usr/lib" "$RES/usr/lib"
+if [[ -d "$DEST/etc/mpv" ]]; then
+  cp -a "$DEST/etc" "$RES/etc"
+fi
+chmod +x "$RES/usr/bin/mpv" 2>/dev/null || true
+log "Copied mpv runtime to src-tauri/resources/mpv/ for bundling."
+
 LIB_PATH="$(find "$DEST/usr/lib" -maxdepth 1 -type d | paste -sd:)"
 if ! LD_LIBRARY_PATH="$LIB_PATH" "$DEST/usr/bin/mpv" --version >/dev/null 2>&1; then
   missing="$(LD_LIBRARY_PATH="$LIB_PATH" ldd "$DEST/usr/bin/mpv" 2>/dev/null | grep 'not found' | tr '\n' ' ' || true)"
