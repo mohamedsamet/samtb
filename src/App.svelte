@@ -22,6 +22,7 @@
     type MpvRuntimeState,
     type EmbedRect,
   } from './lib/mpv';
+  import ThemeSelector from './lib/ThemeSelector.svelte';
   
   // Types
   interface ServerConfig {
@@ -356,6 +357,7 @@
   let appVersion = '';
   let serverConfig: ServerConfig | null = null;
   let showConfigModal = false;
+  let showThemeSelector = false;
   let configForm = { url: '', username: '', password: '' };
   let configError = '';
   
@@ -959,6 +961,10 @@
       : { url: '', username: '', password: '' };
     configError = '';
     showConfigModal = true;
+  }
+
+  function openThemeSelector() {
+    showThemeSelector = true;
   }
   
   function normalizeUrl(raw: string): string {
@@ -2390,6 +2396,13 @@
     </nav>
     
     <div class="sidebar-footer">
+      <button class="server-config-btn" on:click={openThemeSelector}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M12 6v6l4 2"></path>
+        </svg>
+        Theme
+      </button>
       <button class="server-config-btn" on:click={openConfigModal}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="3"></circle>
@@ -3198,6 +3211,11 @@
       </div>
     </div>
   </div>
+{/if}
+
+<!-- Theme Selector Modal -->
+{#if showThemeSelector}
+  <ThemeSelector on:close={() => showThemeSelector = false} />
 {/if}
 
 <!-- Fixture channels: the LiveOnSat list for one match -->
