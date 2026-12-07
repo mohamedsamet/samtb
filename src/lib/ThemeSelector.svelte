@@ -82,15 +82,12 @@
         {#each themes as theme}
           <button
             class="theme-card {theme.id === currentThemeId ? 'active' : ''}"
-            style="--theme-accent: {theme.accent}; --theme-accent-hover: {theme.accentHover}; --theme-accent-rgb: {theme.accentRgb}; --theme-bg: {theme.bgPrimary}; --theme-surface: {theme.bgSecondary}; --theme-text: {theme.textPrimary}; --theme-text-muted: {theme.textSecondary}; --theme-border: {theme.border};"
+            style="--theme-accent: {theme.accent}; --theme-accent-hover: {theme.accentHover}; --theme-accent-rgb: {theme.accentRgb}; --theme-bg: {theme.bgPrimary}; --theme-border: {theme.border};"
             on:click={() => selectTheme(theme.id)}
             aria-current={theme.id === currentThemeId ? 'true' : 'false'}
             aria-label={theme.name}
           >
-            <div
-              class="theme-preview"
-              style="background: {theme.preview}"
-            >
+            <div class="theme-preview" style="background: {theme.bgPrimary}">
               <span class="theme-accent-bar" style="background: {theme.accent}"></span>
             </div>
             <div class="theme-info">
@@ -228,9 +225,10 @@
 
   .theme-card {
     position: relative;
-    /* Each card is painted with the palette it would activate. */
-    background-color: var(--theme-bg);
-    border: 2px solid var(--theme-border);
+    /* Keep the card readable in the current theme; the palette is shown
+       by the colored rectangle and swatches inside it. */
+    background-color: var(--card-bg, var(--bg-secondary));
+    border: 2px solid var(--card-border, var(--border));
     border-radius: var(--border-radius, 12px);
     padding: 16px;
     cursor: pointer;
@@ -258,6 +256,10 @@
     border-radius: calc(var(--border-radius, 12px) - 4px);
     position: relative;
     overflow: hidden;
+    border: 1px solid var(--theme-border);
+    /* Lift the rectangle off the current-theme card so it stays visible
+       even when the previewed palette is similar to the active one. */
+    box-shadow: 0 0 0 1px rgba(var(--theme-accent-rgb), 0.35);
   }
 
   /* Colored strip so each card shows the accent it would activate. */
@@ -280,7 +282,7 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    border: 1px solid var(--theme-border);
+    border: 1px solid var(--card-border, var(--border));
     flex-shrink: 0;
   }
 
@@ -300,7 +302,7 @@
   .theme-name {
     font-size: 0.95rem;
     font-weight: 600;
-    color: var(--theme-text);
+    color: var(--text-primary);
     margin: 0;
     white-space: nowrap;
     overflow: hidden;
@@ -309,7 +311,7 @@
 
   .theme-description {
     font-size: 0.8rem;
-    color: var(--theme-text-muted);
+    color: var(--text-secondary);
     margin: 0;
     white-space: nowrap;
     overflow: hidden;
